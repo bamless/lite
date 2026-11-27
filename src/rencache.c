@@ -4,13 +4,19 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include "renderer.h"
 #include "rencache.h"
 
-/* a cache over the software renderer -- all drawing operations are stored as
+/* A cache over the software renderer -- all drawing operations are stored as
 ** commands when issued. At the end of the frame we write the commands to a grid
 ** of hash values, take the cells that have changed since the previous frame,
-** merge them into dirty rectangles and redraw only those regions */
+** merge them into dirty rectangles and redraw only those regions.
+**
+** Lua records frames on the main thread; a render thread diffs, rasterizes and
+** presents them. The frame buffers form a ring counted by `free_slots` and
+** `filled_slots`, so Lua runs at most one frame ahead. `LITE_SYNC_RENDER=1`
+** renders inline instead. */
 
 #ifndef MAX_SCREEN_WIDTH
 #define MAX_SCREEN_WIDTH  7680
@@ -19,12 +25,13 @@
 #define MAX_SCREEN_HEIGHT 4320
 #endif
 
-#define CELL_SIZE 48
-#define CELLS_X ((MAX_SCREEN_WIDTH  + CELL_SIZE - 1) / CELL_SIZE + 1)
-#define CELLS_Y ((MAX_SCREEN_HEIGHT + CELL_SIZE - 1) / CELL_SIZE + 1)
+#define CELL_SIZE        48
+#define CELLS_X          ((MAX_SCREEN_WIDTH  + CELL_SIZE - 1) / CELL_SIZE + 1)
+#define CELLS_Y          ((MAX_SCREEN_HEIGHT + CELL_SIZE - 1) / CELL_SIZE + 1)
 #define COMMAND_BUF_SIZE (1024 * 1024 * 5) /* 5Mib */
+#define FRAMES_IN_FLIGHT 2
 
-enum { FREE_FONT, FREE_IMAGE, SET_CLIP, DRAW_TEXT, DRAW_RECT, DRAW_IMAGE };
+enum { SET_CLIP, DRAW_TEXT, DRAW_RECT, DRAW_IMAGE };
 
 
 typedef struct {
@@ -47,7 +54,7 @@ static inline char* command_text(Command* cmd) {
   return (char*)cmd + sizeof(Command);
 }
 
-/* returns the index of the next command inside `command_buf`, properly
+/* returns the index of the next command inside a frame's `commands`, properly
 ** aligned for storing a `Command` struct. the stride is kept separate
 ** from a command's `size` to avoid hashing the extra padding bytes between
 ** one command and the next. */
@@ -58,15 +65,65 @@ static inline int command_stride(int size) {
 }
 
 
+// -----------------------------------------------------------------------------
+// Frame buffers
+// -----------------------------------------------------------------------------
+
+/* Fonts and images Lua collected, freed after the next submitted frame is
+** drawn, since in-flight frames may still use them. */
+enum { FREE_FONT, FREE_IMAGE };
+typedef struct { int type; void *ptr; } PendingFree;
+typedef struct { PendingFree *items; int count, capacity; } FreeList;
+
+typedef struct {
+  alignas(Command) char commands[COMMAND_BUF_SIZE];
+  int size;
+  RenRect screen_rect;
+  bool invalidate;
+  bool show_debug;
+  FreeList frees;
+} Frame;
+
+static Frame frames[FRAMES_IN_FLIGHT];
+
+/* Shared between the threads. */
+static bool threaded;
+static SDL_Thread *render_thread;
+static SDL_threadID render_thread_id;
+static SDL_sem *free_slots;
+static SDL_sem *filled_slots;      /* also posted once on stop */
+static SDL_sem *render_ready;
+static SDL_sem *first_upload_sem;  /* first-frame handshake, see `end_frame` */
+static SDL_sem *window_shown_sem;
+static SDL_atomic_t stop;
+
+static SDL_mutex *published_lock;
+static struct { int w, h; } published_size;
+static double last_present_time;
+
+/* Lua thread only. */
+static SDL_Window *window;
+static bool window_shown;
+static int record_idx;
+static Frame *recording;
+static bool slot_acquired;
+static FreeList pending_frees;
+static bool pending_invalidate;
+static bool show_debug;
+static RenRect screen_rect;
+
+/* Render thread only. */
 static unsigned cells_buf1[CELLS_X * CELLS_Y];
 static unsigned cells_buf2[CELLS_X * CELLS_Y];
 static unsigned *cells_prev = cells_buf1;
 static unsigned *cells = cells_buf2;
 static RenRect rect_buf[CELLS_X * CELLS_Y / 2];
-static alignas(Command) char command_buf[COMMAND_BUF_SIZE];
-static int command_buf_idx;
-static RenRect screen_rect;
-static bool show_debug;
+static RenRect render_rect;  /* area the cells describe */
+static int render_idx;
+static bool presented_once;
+static struct { int w, h; } woken_for_size;
+
+uint32_t render_event_type = (uint32_t)-1;
 
 
 static inline int min(int a, int b) { return a < b ? a : b; }
@@ -111,6 +168,11 @@ static inline bool rects_intersect(RenRect a, RenRect b) {
 }
 
 
+static inline bool rects_equal(RenRect a, RenRect b) {
+  return a.x == b.x && a.y == b.y && a.width == b.width && a.height == b.height;
+}
+
+
 static RenRect merge_rects(RenRect a, RenRect b) {
   int x1 = min(a.x, b.x);
   int y1 = min(a.y, b.y);
@@ -120,14 +182,49 @@ static RenRect merge_rects(RenRect a, RenRect b) {
 }
 
 
+static bool next_command(Frame *f, Command **prev) {
+  if (*prev == NULL) {
+    *prev = (Command*) f->commands;
+  } else {
+    *prev = (Command*) (((char*) *prev) + command_stride((*prev)->size));
+  }
+  return *prev != ((Command*) (f->commands + f->size));
+}
+
+
+static void free_list_run(FreeList *list) {
+  for (int i = 0; i < list->count; i++) {
+    PendingFree *it = &list->items[i];
+    if (it->type == FREE_FONT) {
+      ren_free_font(it->ptr);
+    } else {
+      ren_free_image(it->ptr);
+    }
+  }
+  list->count = 0;
+}
+
+
+// -----------------------------------------------------------------------------
+// Recording (Lua thread)
+// -----------------------------------------------------------------------------
+
 static Command* push_command(int type, int size) {
-  Command *cmd = (Command*) (command_buf + command_buf_idx);
-  int n = command_buf_idx + command_stride(size);
+  if (!recording) {
+    static bool warned;
+    if (!warned) {
+      fprintf(stderr, "Warning: (" __FILE__ "): drawing outside of a frame, ignored\n");
+      warned = true;
+    }
+    return NULL;
+  }
+  Command *cmd = (Command*) (recording->commands + recording->size);
+  int n = recording->size + command_stride(size);
   if (n > COMMAND_BUF_SIZE) {
     fprintf(stderr, "Warning: (" __FILE__ "): exhausted command buffer\n");
     return NULL;
   }
-  command_buf_idx = n;
+  recording->size = n;
   assert((uintptr_t)cmd % alignof(Command) == 0 && "Command is misaligned");
   memset(cmd, 0, sizeof(Command));
   cmd->type = type;
@@ -136,13 +233,19 @@ static Command* push_command(int type, int size) {
 }
 
 
-static bool next_command(Command **prev) {
-  if (*prev == NULL) {
-    *prev = (Command*) command_buf;
-  } else {
-    *prev = (Command*) (((char*) *prev) + command_stride((*prev)->size));
+static void push_free(int type, void *ptr) {
+  FreeList *list = &pending_frees;
+  if (list->count == list->capacity) {
+    int capacity = list->capacity ? list->capacity * 2 : 16;
+    PendingFree *items = realloc(list->items, capacity * sizeof(*items));
+    if (!items) {
+      fprintf(stderr, "Fatal error: memory allocation failed\n");
+      exit(EXIT_FAILURE);
+    }
+    list->items = items;
+    list->capacity = capacity;
   }
-  return *prev != ((Command*) (command_buf + command_buf_idx));
+  list->items[list->count++] = (PendingFree) { type, ptr };
 }
 
 
@@ -152,14 +255,12 @@ void rencache_show_debug(bool enable) {
 
 
 void rencache_free_font(RenFont *font) {
-  Command *cmd = push_command(FREE_FONT, sizeof(Command));
-  if (cmd) { cmd->font = font; }
+  push_free(FREE_FONT, font);
 }
 
 
 void rencache_free_image(RenImage *image) {
-  Command *cmd = push_command(FREE_IMAGE, sizeof(Command));
-  if (cmd) { cmd->image = image; }
+  push_free(FREE_IMAGE, image);
 }
 
 
@@ -195,6 +296,7 @@ void rencache_draw_image(RenImage *image, int x, int y) {
 
 
 int rencache_draw_text(RenFont *font, const char *text, int x, int y, RenColor color) {
+  /* also bakes the glyphs the render thread will need */
   RenRect bounds;
   int width = ren_get_text_bounds(font, text, x, y, &bounds);
 
@@ -217,27 +319,93 @@ int rencache_draw_text(RenFont *font, const char *text, int x, int y, RenColor c
 
 
 void rencache_invalidate(void) {
-  memset(cells_prev, 0xff, sizeof(cells_buf1));
+  pending_invalidate = true;
+}
+
+
+static void render_frame(Frame *f);
+
+
+void rencache_get_size(int *w, int *h) {
+  if (!threaded) {
+    ren_update_size(&published_size.w, &published_size.h);
+  }
+  SDL_LockMutex(published_lock);
+  *w = published_size.w;
+  *h = published_size.h;
+  SDL_UnlockMutex(published_lock);
+}
+
+
+double rencache_get_present_time(void) {
+  SDL_LockMutex(published_lock);
+  double t = last_present_time;
+  SDL_UnlockMutex(published_lock);
+  return t;
 }
 
 
 void rencache_begin_frame(void) {
-  /* reset all cells if the screen width/height has changed */
+  if (recording) { return; }
+
   int w, h;
-  ren_get_size(&w, &h);
-  if (screen_rect.width != w || h != screen_rect.height) {
-    if (w > MAX_SCREEN_WIDTH || h > MAX_SCREEN_HEIGHT) {
-      fprintf(stderr, "lite: window is %dx%d, larger than the %dx%d the "
-        "renderer cache covers. Raise MAX_SCREEN_WIDTH/MAX_SCREEN_HEIGHT.\n",
-        w, h, MAX_SCREEN_WIDTH, MAX_SCREEN_HEIGHT);
-      exit(EXIT_FAILURE);
-    }
-    screen_rect.width = w;
-    screen_rect.height = h;
-    rencache_invalidate();
+  rencache_get_size(&w, &h);
+  if (w > MAX_SCREEN_WIDTH || h > MAX_SCREEN_HEIGHT) {
+    fprintf(stderr, "lite: window is %dx%d, larger than the %dx%d the "
+      "renderer cache covers. Raise MAX_SCREEN_WIDTH/MAX_SCREEN_HEIGHT.\n",
+      w, h, MAX_SCREEN_WIDTH, MAX_SCREEN_HEIGHT);
+    exit(EXIT_FAILURE);
   }
+  screen_rect = (RenRect) { 0, 0, w, h };
+
+  if (!slot_acquired) { SDL_SemWait(free_slots); }
+  slot_acquired = false;
+  recording = &frames[record_idx];
+  recording->size = 0;
+  recording->screen_rect = screen_rect;
 }
 
+
+void rencache_end_frame(void) {
+  if (!recording) { return; }
+  Frame *f = recording;
+  recording = NULL;
+
+  FreeList tmp = f->frees;
+  f->frees = pending_frees;
+  pending_frees = tmp;
+  f->invalidate = pending_invalidate;
+  pending_invalidate = false;
+  f->show_debug = show_debug;
+
+  record_idx = (record_idx + 1) % FRAMES_IN_FLIGHT;
+
+  if (threaded) {
+    SDL_SemPost(filled_slots);
+  } else {
+    render_frame(f);
+    SDL_SemPost(free_slots);
+  }
+
+  /* Show the window before the first present: presenting into a hidden
+  ** window can block forever on Wayland, and showing must happen here. */
+  if (!window_shown) {
+    SDL_SemWait(first_upload_sem);
+    SDL_ShowWindow(window);
+    window_shown = true;
+    SDL_SemPost(window_shown_sem);
+  }
+
+  /* Wait for the next buffer here, not in `begin_frame`, so input is polled
+  ** after the wait. */
+  SDL_SemWait(free_slots);
+  slot_acquired = true;
+}
+
+
+// -----------------------------------------------------------------------------
+// Render thread
+// -----------------------------------------------------------------------------
 
 static void push_rect(RenRect r, int *count) {
   /* try to merge with existing rectangle */
@@ -289,20 +457,37 @@ static void update_overlapping_cells(RenRect r, unsigned cmd_hash) {
 }
 
 
-void rencache_end_frame(void) {
+static void render_frame(Frame *f) {
+  int w, h;
+  ren_update_size(&w, &h);
+  RenRect framebuffer_rect = { 0, 0, min(w, MAX_SCREEN_WIDTH), min(h, MAX_SCREEN_HEIGHT) };
+  RenRect screen = intersect_rects(f->screen_rect, framebuffer_rect);
+  SDL_LockMutex(published_lock);
+  published_size.w = w;
+  published_size.h = h;
+  SDL_UnlockMutex(published_lock);
+  bool size_mismatch = w != f->screen_rect.width || h != f->screen_rect.height;
+  if (!size_mismatch) {
+    woken_for_size.w = woken_for_size.h = 0;
+  } else if (threaded && (w != woken_for_size.w || h != woken_for_size.h)) {
+    woken_for_size.w = w;
+    woken_for_size.h = h;
+    SDL_Event event = { .type = render_event_type };
+    SDL_PushEvent(&event);
+  }
+
+  if (f->invalidate || !rects_equal(screen, render_rect)) {
+    render_rect = screen;
+    memset(cells_prev, 0xff, sizeof(cells_buf1));
+  }
+
   /* update cells from commands */
   Command *cmd = NULL;
-  RenRect clip = screen_rect;
-  bool has_free_commands = false;
-  while (next_command(&cmd)) {
+  RenRect clip = render_rect;
+  while (next_command(f, &cmd)) {
     if (cmd->type == SET_CLIP) {
-      clip = cmd->rect;
+      clip = intersect_rects(cmd->rect, render_rect);
       /* no point in hashing clip commands; they don't draw, only affect bounds */
-      continue;
-    }
-    if (cmd->type == FREE_FONT || cmd->type == FREE_IMAGE) {
-      has_free_commands = true;
-      /* also no point in hashing font free commands */
       continue;
     }
     RenRect r = intersect_rects(cmd->rect, clip);
@@ -312,8 +497,8 @@ void rencache_end_frame(void) {
 
   /* push rects for all cells changed from last frame, reset cells */
   int rect_count = 0;
-  int max_x = screen_rect.width / CELL_SIZE + 1;
-  int max_y = screen_rect.height / CELL_SIZE + 1;
+  int max_x = render_rect.width / CELL_SIZE + 1;
+  int max_y = render_rect.height / CELL_SIZE + 1;
   for (int y = 0; y < max_y; y++) {
     for (int x = 0; x < max_x; x++) {
       /* compare previous and current cell for change */
@@ -332,7 +517,7 @@ void rencache_end_frame(void) {
     r->y *= CELL_SIZE;
     r->width *= CELL_SIZE;
     r->height *= CELL_SIZE;
-    *r = intersect_rects(*r, screen_rect);
+    *r = intersect_rects(*r, render_rect);
   }
 
   /* redraw updated regions */
@@ -345,12 +530,8 @@ void rencache_end_frame(void) {
 
     /* Skip draw commands entirely outside the current clip */
     cmd = NULL;
-    while (next_command(&cmd)) {
+    while (next_command(f, &cmd)) {
       switch (cmd->type) {
-        case FREE_FONT:
-        case FREE_IMAGE:
-          /* no-op */
-          break;
         case SET_CLIP:
           clip = intersect_rects(cmd->rect, r);
           ren_set_clip_rect(clip);
@@ -361,8 +542,8 @@ void rencache_end_frame(void) {
           break;
         case DRAW_TEXT:
           if (!rects_intersect(cmd->rect, clip)) { break; }
-          ren_set_font_tab_width(cmd->font, cmd->tab_width);
-          ren_draw_text(cmd->font, command_text(cmd), cmd->origin_x, cmd->origin_y, cmd->color);
+          ren_draw_text(cmd->font, command_text(cmd), cmd->origin_x, cmd->origin_y,
+                        cmd->color, cmd->tab_width);
           break;
         case DRAW_IMAGE:
           if (!rects_intersect(cmd->rect, clip)) { break; }
@@ -371,30 +552,130 @@ void rencache_end_frame(void) {
       }
     }
 
-    if (show_debug) {
+    if (f->show_debug) {
       RenColor color = { rand(), rand(), rand(), 50 };
       ren_draw_rect(r, color);
     }
   }
 
-  /* Upload the dirty rects and present. */
   ren_update_rects(rect_buf, rect_count);
 
-  /* free fonts */
-  if (has_free_commands) {
-    cmd = NULL;
-    while (next_command(&cmd)) {
-      if (cmd->type == FREE_FONT) {
-        ren_free_font(cmd->font);
-      } else if (cmd->type == FREE_IMAGE) {
-        ren_free_image(cmd->image);
-      }
+  if (!presented_once) {
+    presented_once = true;
+    if (threaded) {
+      SDL_SemPost(first_upload_sem);
+      SDL_SemWait(window_shown_sem);
+    } else {
+      SDL_ShowWindow(window);
+      window_shown = true;
     }
   }
+
+  if (!SDL_AtomicGet(&stop)) {
+    uint64_t start = SDL_GetPerformanceCounter();
+    ren_present();
+    double elapsed = (SDL_GetPerformanceCounter() - start) / (double) SDL_GetPerformanceFrequency();
+    SDL_LockMutex(published_lock);
+    last_present_time = elapsed;
+    SDL_UnlockMutex(published_lock);
+  }
+
+  free_list_run(&f->frees);
 
   /* swap cell buffer and reset */
   unsigned *tmp = cells;
   cells = cells_prev;
   cells_prev = tmp;
-  command_buf_idx = 0;
+}
+
+
+static int render_main(void *data) {
+  ren_init(data);
+  SDL_LockMutex(published_lock);
+  ren_update_size(&published_size.w, &published_size.h);
+  SDL_UnlockMutex(published_lock);
+  SDL_SemPost(render_ready);
+
+  for (;;) {
+    SDL_SemWait(filled_slots);
+    if (SDL_AtomicGet(&stop)) { break; }
+    render_frame(&frames[render_idx]);
+    render_idx = (render_idx + 1) % FRAMES_IN_FLIGHT;
+    SDL_SemPost(free_slots);
+  }
+
+  ren_quit();
+  return 0;
+}
+
+
+// -----------------------------------------------------------------------------
+// Lifecycle
+// -----------------------------------------------------------------------------
+
+void rencache_init(SDL_Window *win) {
+  window = win;
+  render_event_type = SDL_RegisterEvents(1);
+
+  const char *sync = SDL_getenv("LITE_SYNC_RENDER");
+  threaded = !(sync && *sync && strcmp(sync, "0") != 0);
+#ifdef __APPLE__
+  /* TODO: untested off the main thread on macOS */
+  threaded = false;
+#endif
+
+  free_slots = SDL_CreateSemaphore(FRAMES_IN_FLIGHT);
+  published_lock = SDL_CreateMutex();
+  if (!free_slots || !published_lock) {
+    fprintf(stderr, "Fatal error: could not create the renderer's locks: %s\n", SDL_GetError());
+    exit(EXIT_FAILURE);
+  }
+
+  if (threaded) {
+    filled_slots = SDL_CreateSemaphore(0);
+    render_ready = SDL_CreateSemaphore(0);
+    first_upload_sem = SDL_CreateSemaphore(0);
+    window_shown_sem = SDL_CreateSemaphore(0);
+    bool ok = filled_slots && render_ready && first_upload_sem && window_shown_sem;
+    render_thread = ok ? SDL_CreateThread(render_main, "render", win) : NULL;
+    if (!render_thread) {
+      fprintf(stderr, "Warning: could not start the render thread (%s), "
+        "drawing on the main thread\n", SDL_GetError());
+      SDL_sem *sems[] = { filled_slots, render_ready, first_upload_sem, window_shown_sem };
+      for (int i = 0; i < 4; i++) { if (sems[i]) { SDL_DestroySemaphore(sems[i]); } }
+      threaded = false;
+    }
+  }
+
+  if (!threaded) {
+    ren_init(win);
+    ren_update_size(&published_size.w, &published_size.h);
+    return;
+  }
+
+  render_thread_id = SDL_GetThreadID(render_thread);
+  SDL_SemWait(render_ready);
+}
+
+
+void rencache_shutdown(void) {
+  static bool done;
+  if (done) { return; }
+
+  /* `exit` on the render thread lands here too; don't join ourselves */
+  if (threaded && SDL_ThreadID() == render_thread_id) { return; }
+  done = true;
+
+  if (threaded) {
+    SDL_AtomicSet(&stop, 1);
+    SDL_SemPost(filled_slots);
+    SDL_SemPost(window_shown_sem);
+    SDL_WaitThread(render_thread, NULL);
+    render_thread = NULL;
+  } else {
+    ren_quit();
+  }
+
+  for (int i = 0; i < FRAMES_IN_FLIGHT; i++) { free_list_run(&frames[i].frees); }
+  free_list_run(&pending_frees);
 }

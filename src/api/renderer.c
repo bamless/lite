@@ -30,7 +30,7 @@ static int f_show_debug(lua_State *L) {
 
 static int f_get_size(lua_State *L) {
   int w, h;
-  ren_get_size(&w, &h);
+  rencache_get_size(&w, &h);
   lua_pushnumber(L, w);
   lua_pushnumber(L, h);
   return 2;
@@ -39,6 +39,12 @@ static int f_get_size(lua_State *L) {
 
 static int f_has_vsync(lua_State *L) {
   lua_pushboolean(L, ren_has_vsync());
+  return 1;
+}
+
+
+static int f_get_present_time(lua_State *L) {
+  lua_pushnumber(L, rencache_get_present_time());
   return 1;
 }
 
@@ -100,16 +106,17 @@ static int f_draw_image(lua_State *L) {
 
 
 static const luaL_Reg lib[] = {
-  { "show_debug",    f_show_debug    },
-  { "get_size",      f_get_size      },
-  { "has_vsync",     f_has_vsync     },
-  { "begin_frame",   f_begin_frame   },
-  { "end_frame",     f_end_frame     },
-  { "set_clip_rect", f_set_clip_rect },
-  { "draw_rect",     f_draw_rect     },
-  { "draw_text",     f_draw_text     },
-  { "draw_image",    f_draw_image    },
-  { NULL,            NULL            }
+  { "show_debug",       f_show_debug       },
+  { "get_size",         f_get_size         },
+  { "has_vsync",        f_has_vsync        },
+  { "get_present_time", f_get_present_time },
+  { "begin_frame",      f_begin_frame      },
+  { "end_frame",        f_end_frame        },
+  { "set_clip_rect",    f_set_clip_rect    },
+  { "draw_rect",        f_draw_rect        },
+  { "draw_text",        f_draw_text        },
+  { "draw_image",       f_draw_image       },
+  { NULL,               NULL               }
 };
 
 

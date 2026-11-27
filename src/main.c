@@ -5,6 +5,7 @@
 #include <string.h>
 #include "api/api.h"
 #include "renderer.h"
+#include "rencache.h"
 #include "net.h"
 
 #if defined(__linux__) || defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || \
@@ -122,9 +123,11 @@ int main(int argc, char **argv) {
     SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI | SDL_WINDOW_HIDDEN);
 
   init_window_icon();
-  ren_init(window);
-  if(!net_init()) return 1;
 
+  rencache_init(window);
+  atexit(rencache_shutdown);
+
+  if(!net_init()) return 1;
 
   lua_State *L = luaL_newstate();
   luaL_openlibs(L);
@@ -171,6 +174,7 @@ int main(int argc, char **argv) {
 
 
   lua_close(L);
+  rencache_shutdown();
   net_quit();
   SDL_DestroyWindow(window);
 

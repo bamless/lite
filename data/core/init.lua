@@ -651,8 +651,9 @@ function core.run()
     if next_frame < core.frame_start then
       next_frame = core.frame_start + frame
     end
-    local elapsed = system.get_time() - core.frame_start
-    if not (did_redraw and renderer.has_vsync() and elapsed >= frame / 2) then
+
+    if not (did_redraw and renderer.has_vsync()
+            and renderer.get_present_time() >= frame / 2) then
       system.sleep(next_frame - system.get_time())
     end
   end

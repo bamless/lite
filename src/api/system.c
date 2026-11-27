@@ -12,6 +12,7 @@
 #include <sys/stat.h>
 #include "api.h"
 #include "renderer.h"
+#include "rencache.h"
 #include "net.h"
 
 #ifdef _WIN32
@@ -55,6 +56,15 @@ top:
     return 0;
   }
 
+  if (e.type == render_event_type) {
+    int w, h;
+    rencache_get_size(&w, &h);
+    lua_pushstring(L, "resized");
+    lua_pushnumber(L, w);
+    lua_pushnumber(L, h);
+    return 3;
+  }
+
   if (e.type == net_event_type) {
     lua_pushstring(L, "net");
     lua_pushinteger(L, e.user.code);
@@ -73,7 +83,7 @@ top:
         lua_pushnumber(L, e.window.data2);
         return 3;
       } else if (e.window.event == SDL_WINDOWEVENT_EXPOSED) {
-        ren_present();
+        rencache_invalidate();
         lua_pushstring(L, "exposed");
         return 1;
       }

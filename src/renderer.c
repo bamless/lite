@@ -138,6 +138,16 @@ bool ren_has_vsync(void) {
 }
 
 
+void ren_quit(void) {
+  if (texture) { SDL_DestroyTexture(texture); }
+  if (renderer) { SDL_DestroyRenderer(renderer); }
+  free(framebuffer.pixels);
+  texture = NULL;
+  renderer = NULL;
+  framebuffer.pixels = NULL;
+}
+
+
 void ren_present(void) {
   SDL_RenderClear(renderer);
   SDL_RenderCopy(renderer, texture, NULL, NULL);
@@ -152,14 +162,6 @@ void ren_update_rects(RenRect *rects, int count) {
       framebuffer.pixels + r.x + r.y * framebuffer.w,
       framebuffer.w * sizeof(RenColor));
   }
-
-  static bool initial_frame = true;
-  if (initial_frame) {
-    SDL_ShowWindow(window);
-    initial_frame = false;
-  }
-
-  ren_present();
 }
 
 
@@ -171,7 +173,7 @@ void ren_set_clip_rect(RenRect rect) {
 }
 
 
-void ren_get_size(int *x, int *y) {
+void ren_update_size(int *x, int *y) {
   update_framebuffer_size();
   *x = framebuffer.w;
   *y = framebuffer.h;
@@ -311,12 +313,21 @@ retry:
 }
 
 
+/* Lua thread only. Every string is measured before it is recorded, so the
+** render thread only reads baked sets (`get_loaded_glyphset`). */
 static GlyphSet* get_glyphset(RenFont *font, int codepoint) {
   int idx = codepoint >> 8;
   if (!font->sets[idx]) {
     font->sets[idx] = load_glyphset(font, idx);
   }
   return font->sets[idx];
+}
+
+
+static GlyphSet* get_loaded_glyphset(RenFont *font, int codepoint) {
+  GlyphSet *set = font->sets[codepoint >> 8];
+  assert(set && "glyph set not baked before drawing; was the text measured?");
+  return set;
 }
 
 
@@ -548,20 +559,20 @@ void ren_draw_image(RenImage *image, RenRect *sub, int x, int y, RenColor color)
 }
 
 
-int ren_draw_text(RenFont *font, const char *text, int x, int y, RenColor color) {
+int ren_draw_text(RenFont *font, const char *text, int x, int y, RenColor color, int tab_width) {
   RenRect rect;
   const char *p = text;
   unsigned codepoint;
   while (*p) {
     p = utf8_to_codepoint(p, &codepoint);
-    GlyphSet *set = get_glyphset(font, codepoint);
+    GlyphSet *set = get_loaded_glyphset(font, codepoint);
     stbtt_bakedchar *g = &set->glyphs[codepoint & 0xff];
     rect.x = g->x0;
     rect.y = g->y0;
     rect.width = g->x1 - g->x0;
     rect.height = g->y1 - g->y0;
     ren_draw_image(set->image, &rect, x + g->xoff, y + g->yoff, color);
-    x += g->xadvance;
+    x += codepoint == '\t' ? tab_width : g->xadvance;
   }
   return x;
 }

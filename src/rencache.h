@@ -2,7 +2,15 @@
 #define RENCACHE_H
 
 #include <stdbool.h>
+#include <stdint.h>
 #include "renderer.h"
+
+extern uint32_t render_event_type;
+
+void rencache_init(SDL_Window *window);
+void rencache_shutdown(void);
+void rencache_get_size(int *w, int *h);
+double rencache_get_present_time(void);
 
 void rencache_show_debug(bool enable);
 void rencache_free_font(RenFont *font);

@@ -633,7 +633,7 @@ local function layout_marked(ctx, node, marker, x, width, y, opts)
       w = font:get_width(marker),
       h = em,
       font = font,
-      color = style.dim,
+      color = style.accent,
       text = marker
     })
   end
