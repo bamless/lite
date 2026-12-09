@@ -596,6 +596,7 @@ local admonition_colors = {
 
 local layout_flow
 
+-- layout an ordered, unordered or checkbox list.
 local function layout_marked(ctx, node, marker, x, width, y, opts)
   local items = ctx.items
   local font = style.font
@@ -627,8 +628,12 @@ local function layout_marked(ctx, node, marker, x, width, y, opts)
       })
     end
   elseif marker then
+    local padding_left = font:get_width("•")
+    if marker ~= "•" then -- reduce left padding on `ul`s
+      padding_left = common.round(padding_left / 2)
+    end
     table.insert(items, {
-      x = x,
+      x = x + padding_left,
       y = y + common.round((lh - em) / 2),
       w = font:get_width(marker),
       h = em,
@@ -894,7 +899,6 @@ function MarkdownView:draw()
   end
 end
 
-
 -- -----------------------------------------------------------------------------
 -- Selection
 -- -----------------------------------------------------------------------------
@@ -1040,7 +1044,6 @@ function MarkdownView:get_selected_text()
   return table.concat(parts)
 end
 
-
 -- -----------------------------------------------------------------------------
 -- Links
 -- -----------------------------------------------------------------------------
@@ -1112,7 +1115,7 @@ function MarkdownView:load_image(target)
     if image then width, height = image:get_size() end
     entry = {
       image = image,
-      path = path,  -- what "Save Image As" copies
+      path = path, -- what "Save Image As" copies
       width = width,
       height = height,
       modified = info.modified,
@@ -1137,7 +1140,7 @@ function MarkdownView:load_remote_image(url)
   self.images[url] = entry
 
   core.add_thread(function()
-    local res, err = images_client:request{
+    local res, err = images_client:request {
       url = url,
       headers = { Accept = "image/*" },
       max_size = 10 * 1024 * 1024,
@@ -1350,7 +1353,6 @@ function MarkdownView:get_context_menu(x, y)
   table.insert(items, { command = "markdown:toggle-preview", text = "Edit Source" })
   return items
 end
-
 
 -- -----------------------------------------------------------------------------
 -- Commands
