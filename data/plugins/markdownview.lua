@@ -14,6 +14,9 @@ local Tooltip = require "core.tooltip"
 
 local images_client = net.client()
 
+config.markdownview_width_ratio = config.markdownview_width_ratio or 0.70
+config.markdownview_min_chars = config.markdownview_min_chars or 80
+
 local font_files = {
   regular = EXEDIR .. "/data/fonts/font.ttf",
   bold = EXEDIR .. "/data/fonts/font_bold.ttf",
@@ -776,8 +779,13 @@ local function layout(doc, width, load_image)
     block = 0,
     list_indent = style.font:get_width("00. "),
   }
-  local column = math.max(width - px * 2, style.font:get_height())
-  local y = layout_flow(ctx, doc, px, column, py, { color = style.syntax["normal"] })
+
+  local available = math.max(width - px * 2, style.font:get_height())
+  local min_column = style.font:get_width("0") * config.markdownview_min_chars
+  local column = math.min(available,
+    math.max(math.floor(width * config.markdownview_width_ratio), min_column))
+  local x = px + math.floor((available - column) / 2)
+  local y = layout_flow(ctx, doc, x, column, py, { color = style.syntax["normal"] })
 
   local runs = {}
   for _, item in ipairs(ctx.items) do
