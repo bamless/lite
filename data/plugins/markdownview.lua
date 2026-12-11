@@ -1233,18 +1233,26 @@ function MarkdownView:save_image(entry, filename)
     core.error("Can't read image: %s", err)
     return
   end
+
   if system.get_file_info(filename)
       and not system.show_confirm_dialog("Save Image",
         string.format("\"%s\" already exists. Overwrite it?", filename)) then
     return
   end
+
   local fp, open_err = io.open(filename, "wb")
   if not fp then
     core.error("Can't save image: %s", open_err)
     return
   end
-  fp:write(data)
+
+  local ok, write_err = fp:write(data)
   fp:close()
+
+  if not ok then
+    core.error("Can't save image: %s", write_err)
+    return
+  end
   core.log("Saved image to \"%s\"", filename)
 end
 
