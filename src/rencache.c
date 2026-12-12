@@ -31,6 +31,8 @@
 #define COMMAND_BUF_SIZE (1024 * 1024 * 5) /* 5Mib */
 #define FRAMES_IN_FLIGHT 2
 
+static_assert(FRAMES_IN_FLIGHT == 2, "Only a max of two frames in flight is supported");
+
 enum { SET_CLIP, DRAW_TEXT, DRAW_RECT, DRAW_IMAGE };
 
 
@@ -69,8 +71,6 @@ static inline int command_stride(int size) {
 // Frame buffers
 // -----------------------------------------------------------------------------
 
-/* Fonts and images Lua collected, freed after the next submitted frame is
-** drawn, since in-flight frames may still use them. */
 enum { FREE_FONT, FREE_IMAGE };
 typedef struct { int type; void *ptr; } PendingFree;
 typedef struct { PendingFree *items; int count, capacity; } FreeList;
@@ -96,9 +96,8 @@ static SDL_sem *render_ready;
 static SDL_sem *first_upload_sem;  /* first-frame handshake, see `end_frame` */
 static SDL_sem *window_shown_sem;
 static SDL_atomic_t stop;
-
 static SDL_mutex *published_lock;
-static struct { int w, h; } published_size;
+static SDL_mutex *window_lock;
 static double last_present_time;
 
 /* Lua thread only. */
@@ -328,12 +327,37 @@ static void render_frame(Frame *f);
 
 void rencache_get_size(int *w, int *h) {
   if (!threaded) {
-    ren_update_size(&published_size.w, &published_size.h);
+    ren_update_size(w, h);
+    return;
   }
-  SDL_LockMutex(published_lock);
-  *w = published_size.w;
-  *h = published_size.h;
-  SDL_UnlockMutex(published_lock);
+#if SDL_VERSION_ATLEAST(2, 26, 0)
+  SDL_GetWindowSizeInPixels(window, w, h);
+#else
+  /* TODO: older SDL (the win32 bundle ships 2.0.10) can only report pixel
+  ** sizes through the renderer. Without DPI scaling the window size in
+  ** points matches it */
+  SDL_GetWindowSize(window, w, h);
+#endif
+  if (*w < 1) { *w = 1; }
+  if (*h < 1) { *h = 1; }
+}
+
+
+void rencache_lock_window(void) {
+  if (threaded) { SDL_LockMutex(window_lock); }
+}
+
+
+void rencache_unlock_window(void) {
+  if (threaded) { SDL_UnlockMutex(window_lock); }
+}
+
+
+/* Waits until the render thread has finished every submitted frame. */
+void rencache_wait_idle(void) {
+  if (!threaded || !slot_acquired) { return; }
+  SDL_SemWait(free_slots);
+  SDL_SemPost(free_slots);
 }
 
 
@@ -459,13 +483,16 @@ static void update_overlapping_cells(RenRect r, unsigned cmd_hash) {
 
 static void render_frame(Frame *f) {
   int w, h;
+  rencache_lock_window();
   ren_update_size(&w, &h);
+  rencache_unlock_window();
+
   RenRect framebuffer_rect = { 0, 0, min(w, MAX_SCREEN_WIDTH), min(h, MAX_SCREEN_HEIGHT) };
   RenRect screen = intersect_rects(f->screen_rect, framebuffer_rect);
-  SDL_LockMutex(published_lock);
-  published_size.w = w;
-  published_size.h = h;
-  SDL_UnlockMutex(published_lock);
+
+  /* Lua reads the window size itself, but a frame recorded just before a
+  ** resize can still arrive here at the old size; wake Lua (once per size) so
+  ** an idle loop records a matching one */
   bool size_mismatch = w != f->screen_rect.width || h != f->screen_rect.height;
   if (!size_mismatch) {
     woken_for_size.w = woken_for_size.h = 0;
@@ -558,7 +585,9 @@ static void render_frame(Frame *f) {
     }
   }
 
+  rencache_lock_window();
   ren_update_rects(rect_buf, rect_count);
+  rencache_unlock_window();
 
   if (!presented_once) {
     presented_once = true;
@@ -573,7 +602,9 @@ static void render_frame(Frame *f) {
 
   if (!SDL_AtomicGet(&stop)) {
     uint64_t start = SDL_GetPerformanceCounter();
+    rencache_lock_window();
     ren_present();
+    rencache_unlock_window();
     double elapsed = (SDL_GetPerformanceCounter() - start) / (double) SDL_GetPerformanceFrequency();
     SDL_LockMutex(published_lock);
     last_present_time = elapsed;
@@ -591,9 +622,6 @@ static void render_frame(Frame *f) {
 
 static int render_main(void *data) {
   ren_init(data);
-  SDL_LockMutex(published_lock);
-  ren_update_size(&published_size.w, &published_size.h);
-  SDL_UnlockMutex(published_lock);
   SDL_SemPost(render_ready);
 
   for (;;) {
@@ -626,7 +654,8 @@ void rencache_init(SDL_Window *win) {
 
   free_slots = SDL_CreateSemaphore(FRAMES_IN_FLIGHT);
   published_lock = SDL_CreateMutex();
-  if (!free_slots || !published_lock) {
+  window_lock = SDL_CreateMutex();
+  if (!free_slots || !published_lock || !window_lock) {
     fprintf(stderr, "Fatal error: could not create the renderer's locks: %s\n", SDL_GetError());
     exit(EXIT_FAILURE);
   }
@@ -649,7 +678,6 @@ void rencache_init(SDL_Window *win) {
 
   if (!threaded) {
     ren_init(win);
-    ren_update_size(&published_size.w, &published_size.h);
     return;
   }
 

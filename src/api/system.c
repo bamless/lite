@@ -52,7 +52,11 @@ static int f_poll_event(lua_State *L) {
   SDL_Event e;
 
 top:
-  if (!SDL_PollEvent(&e)) {
+  rencache_lock_window();
+  bool got_event = SDL_PollEvent(&e);
+  rencache_unlock_window();
+
+  if (!got_event) {
     return 0;
   }
 
@@ -186,6 +190,11 @@ static int f_wait_event(lua_State *L) {
   double ms = ceil(n * 1000);
   if (!(ms > 0)) { ms = 0; }
   if (ms > INT_MAX) { ms = INT_MAX; }
+
+  /* the wait pumps events too, possibly for a long time: rather than lock,
+  ** let the render thread go idle first, see `rencache_wait_idle` */
+  rencache_wait_idle();
+
   lua_pushboolean(L, SDL_WaitEventTimeout(NULL, (int) ms));
   return 1;
 }
@@ -235,10 +244,11 @@ enum { WIN_NORMAL, WIN_MAXIMIZED, WIN_FULLSCREEN };
 
 static int f_set_window_mode(lua_State *L) {
   int n = luaL_checkoption(L, 1, "normal", window_opts);
-  SDL_SetWindowFullscreen(window,
-    n == WIN_FULLSCREEN ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
+  rencache_lock_window();
+  SDL_SetWindowFullscreen(window, n == WIN_FULLSCREEN ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
   if (n == WIN_NORMAL) { SDL_RestoreWindow(window); }
   if (n == WIN_MAXIMIZED) { SDL_MaximizeWindow(window); }
+  rencache_unlock_window();
   return 0;
 }
 

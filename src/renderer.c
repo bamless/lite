@@ -150,7 +150,14 @@ void ren_quit(void) {
 
 void ren_present(void) {
   SDL_RenderClear(renderer);
+#if __APPLE__
+  /* the framebuffer is sized in points there, so it must be stretched to the
+  ** output's pixels */
   SDL_RenderCopy(renderer, texture, NULL, NULL);
+#else
+  SDL_Rect dst = { 0, 0, framebuffer.w, framebuffer.h };
+  SDL_RenderCopy(renderer, texture, NULL, &dst);
+#endif
   SDL_RenderPresent(renderer);
 }
 

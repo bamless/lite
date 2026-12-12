@@ -12,6 +12,10 @@ void rencache_shutdown(void);
 void rencache_get_size(int *w, int *h);
 double rencache_get_present_time(void);
 
+void rencache_lock_window(void);
+void rencache_wait_idle(void);
+void rencache_unlock_window(void);
+
 void rencache_show_debug(bool enable);
 void rencache_free_font(RenFont *font);
 void rencache_free_image(RenImage *image);
