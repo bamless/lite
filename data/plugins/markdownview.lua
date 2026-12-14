@@ -1270,8 +1270,9 @@ function MarkdownView:update()
   local root = core.root_view
   local mouse = root.mouse
   local node = root.root_node:get_child_overlapping_point(mouse.x, mouse.y)
+
   local hovered
-  if node and node.active_view == self and not root.context_menu.visible
+  if node and node.active_view == self and not root:is_pointer_captured()
       and not self:pointer_on_scrollbar() then
     hovered = self:get_item_at(mouse.x, mouse.y, is_hoverable)
   end

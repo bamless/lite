@@ -124,8 +124,8 @@ end
 
 
 function TabBar:update_hover(x, y)
-  -- also clear hovered tab if context menu is open
-  if self:pointer_on_scrollbar() or core.root_view.context_menu.visible then
+  -- also clear hovered tab if an overlay owns the pointer
+  if self:pointer_on_scrollbar() or core.root_view:is_pointer_captured() then
     self.hovered_tab, self.hovered_close = nil, nil
     return
   end

@@ -4,6 +4,7 @@ local style = require "core.style"
 local Doc = require "core.doc"
 local DocView = require "core.docview"
 local View = require "core.view"
+local Object = require "core.object"
 
 
 local SingleLineDoc = Doc:extend()
@@ -14,6 +15,7 @@ end
 
 
 local CommandView = DocView:extend()
+local SuggestionsOverlay = Object:extend()
 
 local max_suggestions = 10
 
@@ -39,6 +41,8 @@ function CommandView:new()
   self.font = "font"
   self.size.y = 0
   self.label = ""
+  local rv = core.root_view
+  rv:add_overlay(SuggestionsOverlay(self), core.root_view.OVERLAY_POPUP)
 end
 
 
@@ -218,12 +222,30 @@ function CommandView:draw_line_gutter(idx, x, y)
 end
 
 
+local function get_suggestions_rect(self)
+  local h = math.ceil(self.suggestions_height)
+  return self.position.x, self.position.y - h - style.divider_size, self.size.x, h
+end
+
+
+local function get_suggestion_at(self, px, py)
+  local rx, ry, rw, rh = get_suggestions_rect(self)
+  if px < rx or px >= rx + rw or py < ry or py >= ry + rh then
+    return nil
+  end
+  local lh = self:get_suggestion_line_height()
+  local idx = math.floor((self.position.y - style.divider_size - py) / lh) + 1
+  if idx >= 1 and idx <= #self.suggestions then
+    return idx
+  end
+end
+
+
 local function draw_suggestions_box(self)
   local lh = self:get_suggestion_line_height()
   local dh = style.divider_size
   local x, _ = self:get_line_screen_position()
-  local h = math.ceil(self.suggestions_height)
-  local rx, ry, rw, rh = self.position.x, self.position.y - h - dh, self.size.x, h
+  local rx, ry, rw, rh = get_suggestions_rect(self)
 
   -- draw suggestions background
   if #self.suggestions > 0 then
@@ -249,9 +271,52 @@ local function draw_suggestions_box(self)
 end
 
 
-function CommandView:draw()
-  CommandView.super.draw(self)
-  core.root_view:defer_draw(draw_suggestions_box, self)
+function SuggestionsOverlay:new(view)
+  self.view = view
+end
+
+
+function SuggestionsOverlay:is_active()
+  return #self.view.suggestions > 0
+end
+
+
+function SuggestionsOverlay:get_suggestion_at(x, y)
+  if core.active_view ~= self.view then return nil end
+  return get_suggestion_at(self.view, x, y)
+end
+
+
+function SuggestionsOverlay:captures_point(x, y)
+  return self:get_suggestion_at(x, y) ~= nil
+end
+
+
+function SuggestionsOverlay:on_mouse_moved(x, y)
+  self.view.suggestion_idx = self:get_suggestion_at(x, y) or self.view.suggestion_idx
+end
+
+
+function SuggestionsOverlay:on_mouse_pressed(button, x, y)
+  local idx = self:get_suggestion_at(x, y)
+  if not idx then return false end
+  if button == "left" then
+    self.view.suggestion_idx = idx
+    self.view:complete()
+    self.view:submit()
+  end
+  return true
+end
+
+
+function SuggestionsOverlay:on_mouse_wheel()
+  local mouse = core.root_view.mouse
+  return self:get_suggestion_at(mouse.x, mouse.y) ~= nil
+end
+
+
+function SuggestionsOverlay:draw()
+  draw_suggestions_box(self.view)
 end
 
 

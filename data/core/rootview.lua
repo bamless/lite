@@ -41,7 +41,6 @@ function EmptyView:draw()
 end
 
 
-
 local Node = Object:extend()
 
 function Node:new(type)
@@ -141,7 +140,7 @@ function Node:remove_from_history(view)
 end
 
 
--- Closing a view only moves focus when it was the active one; closing a
+-- Closing a view only moves focus when it was the active one. Closing a
 -- background tab leaves both the node's active view and the focus alone.
 function Node:close_view(root, view)
   local do_close = function()
@@ -339,7 +338,7 @@ local function copy_position_and_size(dst, src)
 end
 
 
--- calculating the sizes is the same for hsplits and vsplits, except the x/y
+-- Calculating the sizes is the same for hsplits and vsplits, except the x/y
 -- axis are swapped; this function lets us use the same code for both
 local function calc_split_sizes(self, x, y, x1, x2)
   local n
@@ -424,17 +423,84 @@ end
 
 local RootView = View:extend()
 
+-- Priorities for built-in overlays
+RootView.OVERLAY_POPUP = 100
+RootView.OVERLAY_MENU = 200
+
 function RootView:new()
   RootView.super.new(self)
   self.root_node = Node()
   self.deferred_draws = {}
+  self.overlays = {}
   self.mouse = { x = 0, y = 0 }
   self.context_menu = ContextMenu()
+  self:add_overlay(self.context_menu, RootView.OVERLAY_MENU)
 end
 
 
 function RootView:defer_draw(fn, ...)
   table.insert(self.deferred_draws, 1, { fn = fn, ... })
+end
+
+
+-- Overlays are persistent floating UI that takes input (menus, popups).
+-- Passive drawing of a view (for example tooltips) use `defer_draw` instead.
+--
+-- Overlays get input before the node tree, are updated after it, and are drawn
+-- after it and after deferred draws, in priority order, highest on top.
+--
+-- An overlay must implement `is_active()`, inactive overlays are skipped. All
+-- other methods are optional. Input handlers return true to consume the event.
+function RootView:add_overlay(overlay, priority)
+  assert(type(overlay.is_active) == "function", "overlay must implement is_active()")
+  assert(type(priority) == "number", "overlay priority must be a number")
+  local idx = #self.overlays + 1
+  for i, entry in ipairs(self.overlays) do
+    assert(entry.overlay ~= overlay, "overlay already added")
+    if entry.priority > priority and idx > #self.overlays then
+      idx = i
+    end
+  end
+  table.insert(self.overlays, idx, { overlay = overlay, priority = priority })
+end
+
+
+function RootView:remove_overlay(overlay)
+  for i, entry in ipairs(self.overlays) do
+    if entry.overlay == overlay then
+      table.remove(self.overlays, i)
+      return
+    end
+  end
+  assert(false, "overlay was not added")
+end
+
+
+-- Whether an overlay captures a point. If it returns true, the input is consumed.
+local function captures_point(overlay, x, y)
+  return overlay.captures_point and overlay:captures_point(x, y)
+end
+
+
+function RootView:is_pointer_captured()
+  for _, entry in ipairs(self.overlays) do
+    local overlay = entry.overlay
+    if overlay:is_active() and captures_point(overlay, self.mouse.x, self.mouse.y) then
+      return true
+    end
+  end
+  return false
+end
+
+
+local function dispatch(self, method, ...)
+  for i = #self.overlays, 1, -1 do
+    local overlay = self.overlays[i].overlay
+    if overlay[method] and overlay:is_active() and overlay[method](overlay, ...) then
+      return true
+    end
+  end
+  return false
 end
 
 
@@ -467,8 +533,13 @@ function RootView:open_doc(doc)
 end
 
 
+function RootView:on_key_pressed(...)
+  return dispatch(self, "on_key_pressed", ...)
+end
+
+
 function RootView:on_mouse_pressed(button, x, y, clicks)
-  if self.context_menu:on_mouse_pressed(button, x, y) then
+  if dispatch(self, "on_mouse_pressed", button, x, y, clicks) then
     return
   end
 
@@ -499,8 +570,10 @@ function RootView:on_mouse_released(button, x, y, ...)
   if self.dragged_divider then
     self.dragged_divider = nil
   end
+  if dispatch(self, "on_mouse_released", button, x, y, ...) then
+    return
+  end
   self.root_node:on_mouse_released(button, x, y, ...)
-  self.context_menu:on_mouse_released(button, x, y)
 end
 
 
@@ -523,12 +596,15 @@ function RootView:on_mouse_moved(x, y, dx, dy)
 
   self.mouse.x, self.mouse.y = x, y
 
-  -- the views underneath don't see the pointer while the menu is open, so
-  -- they don't show hover effects through it
-  if self.context_menu.visible then
-    self.context_menu:on_mouse_moved(x, y)
-    system.set_cursor("arrow")
-    return
+  for i = #self.overlays, 1, -1 do
+    local overlay = self.overlays[i].overlay
+    if overlay:is_active() then
+      if overlay.on_mouse_moved then overlay:on_mouse_moved(x, y) end
+      if captures_point(overlay, x, y) then
+        system.set_cursor("arrow")
+        return
+      end
+    end
   end
 
   self.root_node:on_mouse_moved(x, y, dx, dy)
@@ -546,8 +622,8 @@ end
 
 
 function RootView:on_mouse_wheel(...)
-  if self.context_menu.visible then
-    self.context_menu:close()
+  if dispatch(self, "on_mouse_wheel", ...) then
+    return
   end
   local x, y = self.mouse.x, self.mouse.y
   local node = self.root_node:get_child_overlapping_point(x, y)
@@ -560,7 +636,9 @@ end
 
 
 function RootView:on_text_input(...)
-  if self.context_menu.visible then return end
+  if dispatch(self, "on_text_input", ...) then
+    return
+  end
   core.active_view:on_text_input(...)
 end
 
@@ -569,6 +647,12 @@ function RootView:update()
   copy_position_and_size(self.root_node, self)
   self.root_node:update()
   self.root_node:update_layout()
+  for _, entry in ipairs(self.overlays) do
+    local overlay = entry.overlay
+    if overlay.update and overlay:is_active() then
+      overlay:update()
+    end
+  end
 end
 
 
@@ -577,6 +661,11 @@ function RootView:draw()
   while #self.deferred_draws > 0 do
     local t = table.remove(self.deferred_draws)
     t.fn(table.unpack(t))
+  end
+  for _, entry in ipairs(self.overlays) do
+    if entry.overlay.draw and entry.overlay:is_active() then
+      entry.overlay:draw()
+    end
   end
 end
 

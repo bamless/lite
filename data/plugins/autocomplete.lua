@@ -5,7 +5,6 @@ local command = require "core.command"
 local style = require "core.style"
 local keymap = require "core.keymap"
 local translate = require "core.doc.translate"
-local RootView = require "core.rootview"
 local DocView = require "core.docview"
 
 config.autocomplete_max_suggestions = 6
@@ -197,18 +196,59 @@ local function draw_suggestions_box(av)
 end
 
 
--- patch event logic into RootView
-local on_text_input = RootView.on_text_input
-local update = RootView.update
-local draw = RootView.draw
+local function get_suggestion_at(av, x, y)
+  if #suggestions == 0 then return nil end
+  local rx, ry, rw, rh = get_suggestions_rect(av)
+  if x < rx or x >= rx + rw or y < ry or y >= ry + rh then
+    return nil
+  end
+  local lh = av:get_font():get_height() + style.padding.y
+  local idx = math.floor((y - ry - style.padding.y / 2) / lh) + 1
+  if idx >= 1 and idx <= #suggestions then
+    return idx
+  end
+end
 
 
-RootView.on_text_input = function(...)
-  on_text_input(...)
+local function complete()
+  local doc = core.active_view.doc
+  local line, col = doc:get_selection()
+  local text = suggestions[suggestions_idx].text
+  doc:insert(line, col, text)
+  doc:remove(line, col, line, col - #partial)
+  doc:set_selection(line, col + #text - #partial)
+  reset_suggestions()
+end
 
+
+local overlay = {}
+local text_input_pending = false
+
+
+-- Active whenever a doc view has focus, not only while suggestions are shown:
+-- it has to see the text input that brings them up.
+function overlay:is_active()
+  return get_active_view() ~= nil
+end
+
+
+function overlay:captures_point(x, y)
+  return get_suggestion_at(get_active_view(), x, y) ~= nil
+end
+
+
+-- Overlays see text input before the doc view inserts it, so the suggestions
+-- are refreshed in `update`, once the text is in the doc.
+function overlay:on_text_input()
+  text_input_pending = true
+  return false
+end
+
+
+function overlay:update()
   local av = get_active_view()
-  if av then
-    -- update partial symbol and suggestions
+  if text_input_pending then
+    text_input_pending = false
     partial = get_partial_symbol()
     if #partial >= 3 then
       update_suggestions()
@@ -223,15 +263,7 @@ RootView.on_text_input = function(...)
     if y + h > limit then
       av.scroll.to.y = av.scroll.y + y + h - limit
     end
-  end
-end
-
-
-RootView.update = function(...)
-  update(...)
-
-  local av = get_active_view()
-  if av then
+  else
     -- reset suggestions if caret was moved
     local line, col = av.doc:get_selection()
     if line ~= last_line or col ~= last_col then
@@ -241,18 +273,36 @@ RootView.update = function(...)
 end
 
 
-RootView.draw = function(...)
-  draw(...)
+function overlay:on_mouse_moved(x, y)
+  suggestions_idx = get_suggestion_at(get_active_view(), x, y) or suggestions_idx
+end
 
-  local av = get_active_view()
-  if av then
-    -- The box hangs below the caret, past the doc view's bottom edge, so it has
-    -- to be drawn once the node tree is done and no clip rect is in force. We
-    -- are already at that point: `RootView:draw` has drawn the tree and flushed
-    -- its deferred draws, so the box goes straight onto the window.
-    draw_suggestions_box(av)
+
+function overlay:on_mouse_pressed(button, x, y)
+  local idx = get_suggestion_at(get_active_view(), x, y)
+  if not idx then return false end
+  if button == "left" then
+    suggestions_idx = idx
+    complete()
+  end
+  return true
+end
+
+
+function overlay:on_mouse_wheel()
+  local mouse = core.root_view.mouse
+  return self:captures_point(mouse.x, mouse.y)
+end
+
+
+function overlay:draw()
+  if #suggestions > 0 then
+    draw_suggestions_box(get_active_view())
   end
 end
+
+
+core.root_view:add_overlay(overlay, core.root_view.OVERLAY_POPUP)
 
 
 local function predicate()
@@ -261,15 +311,7 @@ end
 
 
 command.add(predicate, {
-  ["autocomplete:complete"] = function()
-    local doc = core.active_view.doc
-    local line, col = doc:get_selection()
-    local text = suggestions[suggestions_idx].text
-    doc:insert(line, col, text)
-    doc:remove(line, col, line, col - #partial)
-    doc:set_selection(line, col + #text - #partial)
-    reset_suggestions()
-  end,
+  ["autocomplete:complete"] = complete,
 
   ["autocomplete:previous"] = function()
     suggestions_idx = math.max(suggestions_idx - 1, 1)

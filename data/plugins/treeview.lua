@@ -485,6 +485,10 @@ function TreeView:update()
     self:move_towards(self.size, "x", dest)
   end
 
+  if core.root_view:is_pointer_captured() then
+    self.hovered_item = nil
+  end
+
   TreeView.super.update(self)
 end
 

@@ -217,25 +217,47 @@ end
 -- -----------------------------------------------------------------------------
 
 
+function ContextMenu:is_active()
+  return self.visible
+end
+
+
 function ContextMenu:on_mouse_pressed(button, x, y)
-  if not self.visible then return false end
   if self:overlaps_point(x, y) then
     return true
   end
   self:close()
-  return button ~= "right"
+  return button ~= "right" -- let a right click through, so it opens a new menu where it landed
 end
 
 
 function ContextMenu:on_mouse_released(button, x, y)
-  if not self.visible or button ~= "left" then return end
+  if button ~= "left" then return false end
   local idx = self:get_item_overlapping_point(x, y)
-  if idx then self:run(idx) end
+  if not idx then return false end
+  self:run(idx)
+  return true
+end
+
+
+function ContextMenu:captures_point(_, _)
+  return true
 end
 
 
 function ContextMenu:on_mouse_moved(x, y)
   self.selected = self:get_item_overlapping_point(x, y)
+end
+
+
+function ContextMenu:on_mouse_wheel()
+  self:close()
+  return false
+end
+
+
+function ContextMenu:on_text_input()
+  return true
 end
 
 
@@ -254,7 +276,10 @@ end
 
 
 function ContextMenu:on_key_pressed(k)
-  if not self.visible or keymap.is_modkey(k) then return false end
+  if keymap.is_modkey(k) then
+    return false
+  end
+
   if k == "up" then
     step_selection(self, -1)
   elseif k == "down" then
@@ -264,6 +289,7 @@ function ContextMenu:on_key_pressed(k)
   else
     self:close()
   end
+
   return true
 end
 
@@ -274,7 +300,6 @@ end
 
 
 function ContextMenu:draw()
-  if not self.visible then return end
   self:layout()
 
   local r, ds = self.rect, style.divider_size
