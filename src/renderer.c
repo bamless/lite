@@ -17,7 +17,8 @@ struct RenImage {
 };
 
 typedef struct {
-  RenImage *image;
+  uint8_t *pixels;
+  int width, height;
   stbtt_bakedchar glyphs[256];
 } GlyphSet;
 
@@ -278,25 +279,24 @@ void ren_free_image(RenImage *image) {
 static GlyphSet* load_glyphset(RenFont *font, int idx) {
   GlyphSet *set = check_alloc(calloc(1, sizeof(GlyphSet)));
 
-  /* init image */
   int width = 128;
   int height = 128;
 retry:
-  set->image = ren_new_image(width, height);
+  set->pixels = check_alloc(malloc((size_t) width * height));
+  set->width = width;
+  set->height = height;
 
   /* load glyphs */
-  float s =
-    stbtt_ScaleForMappingEmToPixels(&font->stbfont, 1) /
-    stbtt_ScaleForPixelHeight(&font->stbfont, 1);
-  int res = stbtt_BakeFontBitmap(
-    font->data, 0, font->size * s, (void*) set->image->pixels,
-    width, height, idx * 256, 256, set->glyphs);
+  float s = stbtt_ScaleForMappingEmToPixels(&font->stbfont, 1) /
+            stbtt_ScaleForPixelHeight(&font->stbfont, 1);
+  int res = stbtt_BakeFontBitmap(font->data, 0, font->size * s, set->pixels,
+                                 width, height, idx * 256, 256, set->glyphs);
 
-  /* retry with a larger image buffer if the buffer wasn't large enough */
+  /* retry with a larger buffer if the buffer wasn't large enough */
   if (res < 0) {
     width *= 2;
     height *= 2;
-    ren_free_image(set->image);
+    free(set->pixels);
     goto retry;
   }
 
@@ -308,12 +308,6 @@ retry:
   for (int i = 0; i < 256; i++) {
     set->glyphs[i].yoff += scaled_ascent;
     set->glyphs[i].xadvance = floor(set->glyphs[i].xadvance);
-  }
-
-  /* convert 8bit data to 32bit */
-  for (int i = width * height - 1; i >= 0; i--) {
-    uint8_t n = *((uint8_t*) set->image->pixels + i);
-    set->image->pixels[i] = (RenColor) { .r = 255, .g = 255, .b = 255, .a = n };
   }
 
   return set;
@@ -386,7 +380,7 @@ void ren_free_font(RenFont *font) {
   for (int i = 0; i < MAX_GLYPHSET; i++) {
     GlyphSet *set = font->sets[i];
     if (set) {
-      ren_free_image(set->image);
+      free(set->pixels);
       free(set);
     }
   }
@@ -470,16 +464,6 @@ static inline RenColor blend_pixel(RenColor dst, RenColor src) {
 }
 
 
-static inline RenColor blend_pixel2(RenColor dst, RenColor src, RenColor color) {
-  src.a = (src.a * color.a) >> 8;
-  int ia = 0xff - src.a;
-  dst.r = ((src.r * color.r * src.a) >> 16) + ((dst.r * ia) >> 8);
-  dst.g = ((src.g * color.g * src.a) >> 16) + ((dst.g * ia) >> 8);
-  dst.b = ((src.b * color.b * src.a) >> 16) + ((dst.b * ia) >> 8);
-  return dst;
-}
-
-
 #define rect_draw_loop(expr)        \
   for (int j = y1; j < y2; j++) {   \
     for (int i = x1; i < x2; i++) { \
@@ -542,26 +526,37 @@ void ren_blit_image(RenImage *image, int x, int y) {
 }
 
 
-void ren_draw_image(RenImage *image, RenRect *sub, int x, int y, RenColor color) {
+/* `RenColor` is b, g, r, a in memory, so a pixel read as a little-endian
+** `uint32_t` is 0xAARRGGBB, the same layout the window texture uses */
+static_assert(sizeof(RenColor) == 4, "RenColor must be a packed 32-bit pixel");
+
+static void draw_glyph(GlyphSet *set, RenRect sub, int x, int y, RenColor color) {
   if (color.a == 0) { return; }
-  if (!clip_image(sub, &x, &y)) { return; }
+  if (!clip_image(&sub, &x, &y)) { return; }
 
-  /* draw */
-  RenColor *s = image->pixels;
-  RenColor *d = framebuffer.pixels;
-  s += sub->x + sub->y * image->width;
-  d += x + y * framebuffer.w;
-  int sr = image->width - sub->width;
-  int dr = framebuffer.w - sub->width;
+  uint32_t col = (uint32_t) color.r << 16 | (uint32_t) color.g << 8 | color.b;
+  uint32_t col_rb = col & 0x00ff00ff;
+  bool opaque = color.a == 0xff;
 
-  for (int j = 0; j < sub->height; j++) {
-    for (int i = 0; i < sub->width; i++) {
-      *d = blend_pixel2(*d, *s, color);
-      d++;
-      s++;
+  const uint8_t *s = set->pixels + sub.x + sub.y * set->width;
+  uint32_t *d = (uint32_t*) framebuffer.pixels + x + y * framebuffer.w;
+  for (int j = 0; j < sub.height; j++) {
+    for (int i = 0; i < sub.width; i++) {
+      uint32_t cov = s[i];
+      if (cov == 0) { continue; }
+      uint32_t px = d[i];
+      if (cov == 0xff && opaque) {
+        d[i] = (px & 0xff000000) | col;
+        continue;
+      }
+      uint32_t a = opaque ? cov : (cov * color.a) >> 8;
+      uint32_t ia = 0xff - a;
+      uint32_t rb = (((px & 0x00ff00ff) * ia + col_rb * a) >> 8) & 0x00ff00ff;
+      uint32_t g = (((px >> 8) & 0xff) * ia + color.g * a) >> 8;
+      d[i] = (px & 0xff000000) | rb | g << 8;
     }
-    d += dr;
-    s += sr;
+    s += set->width;
+    d += framebuffer.w;
   }
 }
 
@@ -578,7 +573,7 @@ int ren_draw_text(RenFont *font, const char *text, int x, int y, RenColor color,
     rect.y = g->y0;
     rect.width = g->x1 - g->x0;
     rect.height = g->y1 - g->y0;
-    ren_draw_image(set->image, &rect, x + g->xoff, y + g->yoff, color);
+    draw_glyph(set, rect, x + g->xoff, y + g->yoff, color);
     x += codepoint == '\t' ? tab_width : g->xadvance;
   }
   return x;
