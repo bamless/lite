@@ -1,4 +1,6 @@
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include <stdbool.h>
 #include <assert.h>
 #include <math.h>
@@ -6,9 +8,10 @@
 #include "lib/stb/stb_image.h"
 #include "renderer.h"
 
-/* Glyphs are baked in sets of 256 consecutive codepoints, enough to cover all of Unicode. */
-#define MAX_CODEPOINT 0x10FFFF
-#define MAX_GLYPHSET ((MAX_CODEPOINT + 1) / 256)
+#define MAX_CODEPOINT    0x10FFFF
+#define PLANE_COUNT      17   /* Unicode planes of 0x10000 codepoints */
+#define ASCII_KERN_FIRST 0x20
+#define ASCII_KERN_COUNT (0x7f - ASCII_KERN_FIRST)
 
 struct RenImage {
   RenColor *pixels;
@@ -17,38 +20,32 @@ struct RenImage {
 };
 
 typedef struct {
-  uint8_t *pixels;
-  int width, height;
-  stbtt_bakedchar glyphs[256];
-  int glyph_index[256];  /* font glyph indices for kerning lookups */
-} GlyphSet;
+  int glyph;          /* font glyph index, 0 if the font lacks it */
+  int16_t xoff, yoff; /* bitmap position from the pen and the line top */
+  int16_t w, h;       /* bitmap size; 0 for glyphs that draw nothing */
+  float xadvance;     /* rounded to whole pixels for monospace fonts */
+} GlyphMetrics;
 
-/* A glyph's advance in 1/REN_FX px */
-static inline int32_t glyph_advance(const stbtt_bakedchar *g) {
-  return (int32_t) (g->xadvance * REN_FX + 0.5f);
-}
+typedef struct FontFile {
+  struct FontFile *next;
+  char *path;
+  void *data;
+  int refs;
+} FontFile;
 
 struct RenFont {
-  void *data;
+  FontFile *file;
   stbtt_fontinfo stbfont;
-  GlyphSet *sets[MAX_GLYPHSET];
+  GlyphMetrics **planes[PLANE_COUNT]; /* 256 blocks of 256 codepoints each, on demand */
+  uint32_t id;                        /* glyph cache key */
   float size;
-  float scale;         /* font units to pixels */
+  float scale;                        /* font units to pixels */
   int height;
-  bool monospace;      /* advances snapped to whole pixels, no kerning */
+  bool monospace;                     /* advances snapped to whole pixels, no kerning */
+  bool kerning;
   int32_t tab_advance;
-  int16_t *ascii_kern; /* NULL for fonts that don't kern (monospace) */
+  int16_t *ascii_kern;                /* NULL for fonts that don't kern (monospace) */
 };
-
-#define ASCII_KERN_FIRST 0x20
-#define ASCII_KERN_COUNT (0x7f - ASCII_KERN_FIRST)
-
-static inline int ascii_kern_index(unsigned left, unsigned right) {
-  unsigned l = left - ASCII_KERN_FIRST, r = right - ASCII_KERN_FIRST;
-  if (l >= ASCII_KERN_COUNT || r >= ASCII_KERN_COUNT) { return -1; }
-  return l * ASCII_KERN_COUNT + r;
-}
-
 
 static SDL_Window *window;
 static struct { int left, top, right, bottom; } clip;
@@ -57,10 +54,28 @@ static SDL_Renderer *renderer;
 static SDL_Texture *texture;
 static bool has_vsync;
 static struct { RenColor *pixels; int w, h; } framebuffer;
+static uint64_t frame_count;
 
 
-static void* check_alloc(void *ptr);
+/* A glyph's advance in `1/REN_FX` px */
+static inline int32_t glyph_advance(const GlyphMetrics *m) {
+  return (int32_t) (m->xadvance * REN_FX + 0.5f);
+}
 
+static inline int ascii_kern_index(unsigned left, unsigned right) {
+  unsigned l = left - ASCII_KERN_FIRST, r = right - ASCII_KERN_FIRST;
+  if (l >= ASCII_KERN_COUNT || r >= ASCII_KERN_COUNT) { return -1; }
+  return l * ASCII_KERN_COUNT + r;
+}
+
+
+static void* check_alloc(void *ptr) {
+  if (!ptr) {
+    fprintf(stderr, "Fatal error: memory allocation failed\n");
+    exit(EXIT_FAILURE);
+  }
+  return ptr;
+}
 
 static void update_framebuffer_size(void) {
   int w, h;
@@ -88,16 +103,6 @@ static void update_framebuffer_size(void) {
     exit(EXIT_FAILURE);
   }
 }
-
-
-static void* check_alloc(void *ptr) {
-  if (!ptr) {
-    fprintf(stderr, "Fatal error: memory allocation failed\n");
-    exit(EXIT_FAILURE);
-  }
-  return ptr;
-}
-
 
 static const char* utf8_to_codepoint(const char* p, unsigned* dst) {
   const unsigned char* s = (const unsigned char*)p;
@@ -158,10 +163,13 @@ bool ren_has_vsync(void) {
 }
 
 
+static void glyph_cache_free(void);
+
 void ren_quit(void) {
   if (texture) { SDL_DestroyTexture(texture); }
   if (renderer) { SDL_DestroyRenderer(renderer); }
   free(framebuffer.pixels);
+  glyph_cache_free();
   texture = NULL;
   renderer = NULL;
   framebuffer.pixels = NULL;
@@ -169,6 +177,7 @@ void ren_quit(void) {
 
 
 void ren_present(void) {
+  frame_count++;
   SDL_RenderClear(renderer);
 #if __APPLE__
   /* the framebuffer is sized in points there, so it must be stretched to the
@@ -295,91 +304,103 @@ void ren_free_image(RenImage *image) {
 }
 
 
-static GlyphSet* load_glyphset(RenFont *font, int idx) {
-  GlyphSet *set = check_alloc(calloc(1, sizeof(GlyphSet)));
-
-  int width = 128;
-  int height = 128;
-retry:
-  set->pixels = check_alloc(malloc((size_t) width * height));
-  set->width = width;
-  set->height = height;
-
-  /* load glyphs */
-  float s = stbtt_ScaleForMappingEmToPixels(&font->stbfont, 1) /
-            stbtt_ScaleForPixelHeight(&font->stbfont, 1);
-  int res = stbtt_BakeFontBitmap(font->data, 0, font->size * s, set->pixels,
-                                 width, height, idx * 256, 256, set->glyphs);
-
-  /* retry with a larger buffer if the buffer wasn't large enough */
-  if (res < 0) {
-    width *= 2;
-    height *= 2;
-    free(set->pixels);
-    goto retry;
-  }
-
-  int ascent, descent, linegap;
-  stbtt_GetFontVMetrics(&font->stbfont, &ascent, &descent, &linegap);
+static GlyphMetrics* load_metrics(RenFont *font, int idx) {
+  GlyphMetrics *block = check_alloc(calloc(256, sizeof(GlyphMetrics)));
+  int ascent;
+  stbtt_GetFontVMetrics(&font->stbfont, &ascent, NULL, NULL);
   int scaled_ascent = ascent * font->scale + 0.5;
-  bool kerning = !font->monospace && (font->stbfont.kern || font->stbfont.gpos);
   for (int i = 0; i < 256; i++) {
-    stbtt_bakedchar *g = &set->glyphs[i];
-    g->yoff += scaled_ascent;
-    if (font->monospace) {
-      g->xadvance = roundf(g->xadvance);
-    }
-    int codepoint = idx * 256 + i;
-    if (kerning && codepoint >= 0x20) {
-      set->glyph_index[i] = stbtt_FindGlyphIndex(&font->stbfont, codepoint);
-    }
+    GlyphMetrics *m = &block[i];
+    int advance, x0, y0, x1, y1;
+    m->glyph = stbtt_FindGlyphIndex(&font->stbfont, idx * 256 + i);
+    stbtt_GetGlyphHMetrics(&font->stbfont, m->glyph, &advance, NULL);
+    stbtt_GetGlyphBitmapBox(&font->stbfont, m->glyph, font->scale, font->scale,
+                            &x0, &y0, &x1, &y1);
+    m->xoff = x0;
+    m->yoff = y0 + scaled_ascent;
+    m->w = x1 - x0;
+    m->h = y1 - y0;
+    m->xadvance = font->scale * advance;
+    if (font->monospace) { m->xadvance = roundf(m->xadvance); }
   }
-
-  return set;
+  return block;
 }
 
 
-/* Lua thread only. Every string is measured before it is recorded, so the
-** render thread only reads baked sets (`get_loaded_glyphset`). */
-static GlyphSet* get_glyphset(RenFont *font, int codepoint) {
-  int idx = codepoint >> 8;
-  if (!font->sets[idx]) {
-    font->sets[idx] = load_glyphset(font, idx);
-  }
-  return font->sets[idx];
+static GlyphMetrics* get_metrics(RenFont *font, unsigned codepoint) {
+  GlyphMetrics ***plane = &font->planes[codepoint >> 16];
+  if (!*plane) { *plane = check_alloc(calloc(256, sizeof(**plane))); }
+  GlyphMetrics **block = &(*plane)[(codepoint >> 8) & 0xff];
+  if (!*block) { *block = load_metrics(font, codepoint >> 8); }
+  return &(*block)[codepoint & 0xff];
 }
 
 
-static GlyphSet* get_loaded_glyphset(RenFont *font, int codepoint) {
-  GlyphSet *set = font->sets[codepoint >> 8];
-  assert(set && "glyph set not baked before drawing; was the text measured?");
-  return set;
+static GlyphMetrics* get_loaded_metrics(RenFont *font, unsigned codepoint) {
+  GlyphMetrics **plane = font->planes[codepoint >> 16];
+  GlyphMetrics *block = plane ? plane[(codepoint >> 8) & 0xff] : NULL;
+  assert(block && "glyph metrics not loaded before drawing; was the text measured?");
+  return &block[codepoint & 0xff];
+}
+
+
+static FontFile *font_files;
+static SDL_SpinLock font_files_lock;
+
+
+static FontFile* font_file_acquire(const char *path) {
+  SDL_AtomicLock(&font_files_lock);
+  FontFile *file = font_files;
+  while (file && strcmp(file->path, path) != 0) { file = file->next; }
+  if (file) { file->refs++; }
+  SDL_AtomicUnlock(&font_files_lock);
+  if (file) { return file; }
+
+  FILE *fp = fopen(path, "rb");
+  if (!fp) { return NULL; }
+  fseek(fp, 0, SEEK_END); long size = ftell(fp); fseek(fp, 0, SEEK_SET);
+  void *data = size > 0 ? check_alloc(malloc(size)) : NULL;
+  bool ok = data && fread(data, 1, size, fp) == (size_t) size;
+  fclose(fp);
+  if (!ok) { free(data); return NULL; }
+
+  file = check_alloc(malloc(sizeof(FontFile)));
+  *file = (FontFile) { .path = check_alloc(strdup(path)), .data = data, .refs = 1 };
+  SDL_AtomicLock(&font_files_lock);
+  file->next = font_files;
+  font_files = file;
+  SDL_AtomicUnlock(&font_files_lock);
+  return file;
+}
+
+
+static void font_file_release(FontFile *file) {
+  SDL_AtomicLock(&font_files_lock);
+  bool last = --file->refs == 0;
+  if (last) {
+    FontFile **link = &font_files;
+    while (*link != file) { link = &(*link)->next; }
+    *link = file->next;
+  }
+  SDL_AtomicUnlock(&font_files_lock);
+  if (last) {
+    free(file->path);
+    free(file->data);
+    free(file);
+  }
 }
 
 
 RenFont* ren_load_font(const char *filename, float size) {
-  RenFont *font = NULL;
-  FILE *fp = NULL;
+  static uint32_t next_font_id = 0;
 
-  /* init font */
-  font = check_alloc(calloc(1, sizeof(RenFont)));
+  RenFont *font = check_alloc(calloc(1, sizeof(RenFont)));
   font->size = size;
+  font->id = ++next_font_id;
 
-  /* load font into buffer */
-  fp = fopen(filename, "rb");
-  if (!fp) { goto fail; }
-  /* get size */
-  fseek(fp, 0, SEEK_END); long buf_size = ftell(fp); fseek(fp, 0, SEEK_SET);
-  if (buf_size <= 0) { goto fail; }
-  /* load */
-  font->data = check_alloc(malloc(buf_size));
-  int _ = fread(font->data, 1, buf_size, fp); (void) _;
-  fclose(fp);
-  fp = NULL;
-
-  /* init stbfont */
-  int ok = stbtt_InitFont(&font->stbfont, font->data, 0);
-  if (!ok) { goto fail; }
+  font->file = font_file_acquire(filename);
+  if (!font->file) { goto fail; }
+  if (!stbtt_InitFont(&font->stbfont, font->file->data, 0)) { goto fail; }
 
   /* get height and scale */
   int ascent, descent, linegap;
@@ -398,14 +419,15 @@ RenFont* ren_load_font(const char *filename, float size) {
     if (advance != space_advance) { font->monospace = false; }
   }
 
-  /* make tab and newline glyphs invisible; `monospace` must be set first, as
-  ** baking depends on it */
-  GlyphSet *set = get_glyphset(font, '\n');
-  set->glyphs['\t'].x1 = set->glyphs['\t'].x0;
-  set->glyphs['\n'].x1 = set->glyphs['\n'].x0;
-  font->tab_advance = glyph_advance(&set->glyphs['\t']);
+  font->kerning = !font->monospace && (font->stbfont.kern || font->stbfont.gpos);
 
-  if (!font->monospace && (font->stbfont.kern || font->stbfont.gpos)) {
+  /* make tab and newline glyphs invisible. `monospace` must be set first, as
+  ** loading metrics depends on it */
+  GlyphMetrics *tab = get_metrics(font, '\t'), *newline = get_metrics(font, '\n');
+  tab->w = tab->h = newline->w = newline->h = 0;
+  font->tab_advance = glyph_advance(tab);
+
+  if (font->kerning) {
     font->ascii_kern = check_alloc(malloc(sizeof(int16_t) * ASCII_KERN_COUNT * ASCII_KERN_COUNT));
     for (int l = 0; l < ASCII_KERN_COUNT; l++) {
       for (int r = 0; r < ASCII_KERN_COUNT; r++) {
@@ -419,23 +441,20 @@ RenFont* ren_load_font(const char *filename, float size) {
   return font;
 
 fail:
-  if (fp) { fclose(fp); }
-  if (font) { free(font->data); }
+  if (font->file) { font_file_release(font->file); }
   free(font);
   return NULL;
 }
 
 
 void ren_free_font(RenFont *font) {
-  for (int i = 0; i < MAX_GLYPHSET; i++) {
-    GlyphSet *set = font->sets[i];
-    if (set) {
-      free(set->pixels);
-      free(set);
-    }
+  for (int p = 0; p < PLANE_COUNT; p++) {
+    if (!font->planes[p]) { continue; }
+    for (int i = 0; i < 256; i++) { free(font->planes[p][i]); }
+    free(font->planes[p]);
   }
   free(font->ascii_kern);
-  free(font->data);
+  font_file_release(font->file);
   free(font);
 }
 
@@ -448,12 +467,6 @@ void ren_set_font_tab_width(RenFont *font, int tab_fx) {
 int ren_get_font_tab_width(RenFont *font) {
   return font->tab_advance;
 }
-
-
-/* Rounds a fixed point x to the nearest whole pixel, halves rounding up  */
-static inline int fx_round(int32_t x_fx) { return (x_fx + REN_FX / 2) >> 6; }
-static inline int fx_floor(int32_t x_fx) { return x_fx >> 6; }
-static inline int fx_ceil(int32_t x_fx)  { return (x_fx + REN_FX - 1) >> 6; }
 
 
 /* Walks `text` one glyph at a time, keeping the pen position. Every function
@@ -470,10 +483,14 @@ typedef struct {
   unsigned prev_codepoint;
   int prev_glyph;
   int glyph_x;
-  GlyphSet *set;
-  stbtt_bakedchar *g;
+  GlyphMetrics *m;
 } TextWalk;
 
+
+/* Rounds a fixed point x to the nearest whole pixel, halves rounding up  */
+static inline int fx_round(int32_t x_fx) { return (x_fx + REN_FX / 2) >> 6; }
+static inline int fx_floor(int32_t x_fx) { return x_fx >> 6; }
+static inline int fx_ceil(int32_t x_fx)  { return (x_fx + REN_FX - 1) >> 6; }
 
 static TextWalk text_walk(RenFont *font, const char *text, int32_t x_fx,
                           int32_t tab_fx, bool render_thread) {
@@ -484,16 +501,16 @@ static TextWalk text_walk(RenFont *font, const char *text, int32_t x_fx,
 
 static inline bool text_walk_next(TextWalk *w) {
   if (!*w->p) { return false; }
+
   unsigned codepoint;
   w->start = w->p;
   w->p = utf8_to_codepoint(w->p, &codepoint);
-  w->set = w->render_thread ? get_loaded_glyphset(w->font, codepoint)
-                            : get_glyphset(w->font, codepoint);
-  int i = codepoint & 0xff;
-  w->g = &w->set->glyphs[i];
+  w->m = w->render_thread ? get_loaded_metrics(w->font, codepoint)
+                          : get_metrics(w->font, codepoint);
 
-  /* `glyph_index` is only filled in for fonts that kern */
-  int glyph = w->set->glyph_index[i];
+  /* glyph 0 never kerns: it stands for missing glyphs, control characters
+  ** (so a tab or newline breaks kerning) and fonts that don't kern */
+  int glyph = w->font->kerning && codepoint >= 0x20 ? w->m->glyph : 0;
   if (w->prev_glyph && glyph) {
     int k = ascii_kern_index(w->prev_codepoint, codepoint);
     if (k >= 0) {
@@ -507,8 +524,8 @@ static inline bool text_walk_next(TextWalk *w) {
   w->prev_codepoint = codepoint;
 
   w->glyph_pen = w->pen;
-  w->glyph_x = fx_round(w->pen) + (int) w->g->xoff;
-  w->pen += codepoint == '\t' ? w->tab_advance : glyph_advance(w->g);
+  w->glyph_x = fx_round(w->pen) + w->m->xoff;
+  w->pen += codepoint == '\t' ? w->tab_advance : glyph_advance(w->m);
   return true;
 }
 
@@ -537,21 +554,17 @@ int ren_get_text_offset_at(RenFont *font, const char *text, int x_fx) {
 /* Returns the advance width of `text`, like `ren_get_font_width`, and stores
 ** in `bounds` a rect covering every pixel `ren_draw_text` can touch when
 ** drawing it at (x_fx, y). That's the line box (advance width by font height)
-** grown by glyph ink reaching outside it: typographic metrics don't bound
-** glyph bitmaps, and even the bundled fonts overhang by 1-2px (e.g. `j`, `(`,
-** accented capitals). Glyph positions come from the same `TextWalk` as
-** `ren_draw_text`'s. */
+** grown by glyph ink reaching outside it. */
 int ren_get_text_bounds(RenFont *font, const char *text, int x_fx, int y, RenRect *bounds) {
   int x1 = fx_floor(x_fx), y1 = y, x2 = x1, y2 = y + font->height;
   TextWalk w = text_walk(font, text, x_fx, font->tab_advance, false);
   while (text_walk_next(&w)) {
-    stbtt_bakedchar *g = w.g;
-    int gw = g->x1 - g->x0;
-    int gh = g->y1 - g->y0;
+    int gw = w.m->w;
+    int gh = w.m->h;
     /* invisible glyphs (tab, newline) draw nothing */
     if (gw > 0 && gh > 0) {
       int gx = w.glyph_x;
-      int gy = y + g->yoff;
+      int gy = y + w.m->yoff;
       if (gx < x1) { x1 = gx; }
       if (gy < y1) { y1 = gy; }
       if (gx + gw > x2) { x2 = gx + gw; }
@@ -639,19 +652,179 @@ void ren_blit_image(RenImage *image, int x, int y) {
   }
 }
 
+/* glyph bitmaps are rasterized on first draw into a fixed pool of atlas pages
+** shared by all fonts, and populated by the render thread.
+**
+** pages are packed in shelves: rows as tall as the glyphs they hold, filled
+** left to right. When the pool is full, the page drawn from least recently is
+** emptied.
+**
+** a set-associative index maps (font id, glyph) to the glyph's page and
+** position: a key hashes to a set of a few ways, and a full set overwrites its
+** least recently drawn way. An overwritten glyph's pixels stay in its page,
+** unused, until the page is emptied. Entries record their page's generation,
+** which emptying the page bumps. */
 
-/* `RenColor` is b, g, r, a in memory, so a pixel read as a little-endian
-** `uint32_t` is 0xAARRGGBB, the same layout the window texture uses */
-static_assert(sizeof(RenColor) == 4, "RenColor must be a packed 32-bit pixel");
+#define ATLAS_PAGE_SIZE   512
+#define ATLAS_PAGE_COUNT  8
+#define ATLAS_MAX_SHELVES 64
+#define GLYPH_SET_BITS    10
+#define GLYPH_SETS        (1 << GLYPH_SET_BITS)
+#define GLYPH_WAYS        8
 
-static void draw_glyph(GlyphSet *set, RenRect sub, int x, int y, RenColor color) {
+typedef struct { int16_t y, height, x; } Shelf;  /* x: next free column */
+
+typedef struct {
+  uint8_t *pixels;      /* allocated on first use, reused after eviction */
+  Shelf shelves[ATLAS_MAX_SHELVES];
+  int shelf_count;
+  int bottom;           /* first row no shelf uses yet */
+  uint64_t last_used;   /* `frame_count` the page was last drawn from */
+  uint32_t generation;  /* bumped when the page is emptied. 0 before first use */
+} AtlasPage;
+
+typedef struct {
+  uint32_t font_id;
+  int glyph;
+  int16_t x, y;
+  uint8_t page;
+  uint32_t generation;  /* the page's generation when cached; 0: empty way */
+  uint64_t last_used;   /* `frame_count` the glyph was last drawn */
+} GlyphEntry;
+
+static AtlasPage atlas_pages[ATLAS_PAGE_COUNT];
+static int atlas_page_count;
+static GlyphEntry glyph_sets[GLYPH_SETS][GLYPH_WAYS];
+
+static inline unsigned glyph_hash(uint32_t font_id, int glyph) {
+  uint32_t key = font_id << 16 | (uint32_t) glyph;
+  return (key * 0x9E3779B1u) >> (32 - GLYPH_SET_BITS);
+}
+
+static bool glyph_entry_valid(const GlyphEntry *e) {
+  return e->generation != 0 && e->generation == atlas_pages[e->page].generation;
+}
+
+static int evict_lru_page(void) {
+  int lru = 0;
+  for (int i = 1; i < atlas_page_count; i++) {
+    if (atlas_pages[i].last_used < atlas_pages[lru].last_used) { lru = i; }
+  }
+  atlas_pages[lru].shelf_count = 0;
+  atlas_pages[lru].bottom = 0;
+  atlas_pages[lru].generation++;
+  return lru;
+}
+
+static bool atlas_page_alloc(AtlasPage *page, int w, int h, int *x, int *y) {
+  int height = (h + 3) & ~3;
+  int max_height = h + h / 4 + 2;
+  if (max_height < height) { max_height = height; }
+
+  Shelf *best = NULL;
+  for (int i = 0; i < page->shelf_count; i++) {
+    Shelf *shelf = &page->shelves[i];
+    if (shelf->height >= h && shelf->height <= max_height
+        && ATLAS_PAGE_SIZE - shelf->x >= w
+        && (!best || shelf->height < best->height)) {
+      best = shelf;
+    }
+  }
+
+  if (!best) {
+    if (page->shelf_count == ATLAS_MAX_SHELVES) { return false; }
+    if (page->bottom + h > ATLAS_PAGE_SIZE) { return false; }
+    if (height > ATLAS_PAGE_SIZE - page->bottom) { height = ATLAS_PAGE_SIZE - page->bottom; }
+    best = &page->shelves[page->shelf_count++];
+    *best = (Shelf) { page->bottom, height, 0 };
+    page->bottom += height;
+  }
+
+  *x = best->x;
+  *y = best->y;
+  best->x += w;
+  return true;
+}
+
+static int atlas_place(int w, int h, int *x, int *y) {
+  for (int i = 0; i < atlas_page_count; i++) {
+    if (atlas_page_alloc(&atlas_pages[i], w, h, x, y)) { return i; }
+  }
+
+  int page;
+  if (atlas_page_count < ATLAS_PAGE_COUNT) {
+    page = atlas_page_count++;
+    atlas_pages[page].pixels = check_alloc(malloc(ATLAS_PAGE_SIZE * ATLAS_PAGE_SIZE));
+    atlas_pages[page].generation = 1;
+  } else {
+    page = evict_lru_page();
+  }
+
+  bool ok = atlas_page_alloc(&atlas_pages[page], w, h, x, y);
+  assert(ok && "a glyph no bigger than a page must fit in an empty page");
+  (void) ok;
+  return page;
+}
+
+static const uint8_t* glyph_cache_get(RenFont *font, const GlyphMetrics *m) {
+  if (m->w > ATLAS_PAGE_SIZE || m->h > ATLAS_PAGE_SIZE) {
+    // TODO: give oversized glyphs (font sizes of ~400px) a page of their own.
+    static bool warned;
+    if (!warned) {
+      fprintf(stderr, "Warning: glyph too big for the glyph cache, not drawn\n");
+      warned = true;
+    }
+    return NULL;
+  }
+
+  GlyphEntry *set = glyph_sets[glyph_hash(font->id, m->glyph)];
+  GlyphEntry *entry = NULL;
+  for (int i = 0; i < GLYPH_WAYS; i++) {
+    GlyphEntry *e = &set[i];
+    if (e->font_id == font->id && e->glyph == m->glyph && glyph_entry_valid(e)) {
+      entry = e;
+      break;
+    }
+  }
+
+  if (!entry) {
+    int x, y;
+    int page = atlas_place(m->w, m->h, &x, &y);
+    uint8_t *dst = atlas_pages[page].pixels + x + y * ATLAS_PAGE_SIZE;
+    stbtt_MakeGlyphBitmap(&font->stbfont, dst, m->w, m->h, ATLAS_PAGE_SIZE,
+                          font->scale, font->scale, m->glyph);
+    entry = &set[0];
+    for (int i = 0; i < GLYPH_WAYS; i++) {
+      GlyphEntry *e = &set[i];
+      if (!glyph_entry_valid(e)) { entry = e; break; }
+      if (e->last_used < entry->last_used) { entry = e; }
+    }
+    *entry = (GlyphEntry) { font->id, m->glyph, x, y, page, atlas_pages[page].generation, 0 };
+  }
+
+  AtlasPage *page = &atlas_pages[entry->page];
+  entry->last_used = page->last_used = frame_count;
+  return page->pixels + entry->x + entry->y * ATLAS_PAGE_SIZE;
+}
+
+static void glyph_cache_free(void) {
+  for (int i = 0; i < atlas_page_count; i++) {
+    free(atlas_pages[i].pixels);
+  }
+  memset(atlas_pages, 0, sizeof(atlas_pages));
+  memset(glyph_sets, 0, sizeof(glyph_sets));
+  atlas_page_count = 0;
+}
+
+
+static void draw_glyph(const uint8_t *src, int stride, RenRect sub, int x, int y, RenColor color) {
   if (!clip_image(&sub, &x, &y)) { return; }
 
   uint32_t col = (uint32_t) color.r << 16 | (uint32_t) color.g << 8 | color.b;
   uint32_t col_rb = col & 0x00ff00ff;
   bool opaque = color.a == 0xff;
 
-  const uint8_t *s = set->pixels + sub.x + sub.y * set->width;
+  const uint8_t *s = src + sub.x + sub.y * stride;
   uint32_t *d = (uint32_t*) framebuffer.pixels + x + y * framebuffer.w;
   for (int j = 0; j < sub.height; j++) {
     for (int i = 0; i < sub.width; i++) {
@@ -668,7 +841,7 @@ static void draw_glyph(GlyphSet *set, RenRect sub, int x, int y, RenColor color)
       uint32_t g = (((px >> 8) & 0xff) * ia + color.g * a) >> 8;
       d[i] = (px & 0xff000000) | rb | g << 8;
     }
-    s += set->width;
+    s += stride;
     d += framebuffer.w;
   }
 }
@@ -681,9 +854,19 @@ int ren_draw_text(RenFont *font, const char *text, int x_fx, int y, RenColor col
     return w.pen;
   }
   while (text_walk_next(&w)) {
-    stbtt_bakedchar *g = w.g;
-    RenRect rect = { g->x0, g->y0, g->x1 - g->x0, g->y1 - g->y0 };
-    draw_glyph(w.set, rect, w.glyph_x, y + g->yoff, color);
+    const GlyphMetrics *m = w.m;
+    int gx = w.glyph_x, gy = y + m->yoff;
+    /* invisible glyph */
+    if (m->w <= 0 || m->h <= 0) { continue; }
+    /* skip glyphs outside the clip before they cost a lookup or a raster */
+    if (gx >= clip.right || gy >= clip.bottom
+        || gx + m->w <= clip.left || gy + m->h <= clip.top) {
+      continue;
+    }
+    const uint8_t *bitmap = glyph_cache_get(font, m);
+    if (bitmap) {
+      draw_glyph(bitmap, ATLAS_PAGE_SIZE, (RenRect) { 0, 0, m->w, m->h }, gx, gy, color);
+    }
   }
   return w.pen;
 }
