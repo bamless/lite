@@ -20,15 +20,34 @@ typedef struct {
   uint8_t *pixels;
   int width, height;
   stbtt_bakedchar glyphs[256];
+  int glyph_index[256];  /* font glyph indices for kerning lookups */
 } GlyphSet;
+
+/* A glyph's advance in 1/REN_FX px */
+static inline int32_t glyph_advance(const stbtt_bakedchar *g) {
+  return (int32_t) (g->xadvance * REN_FX + 0.5f);
+}
 
 struct RenFont {
   void *data;
   stbtt_fontinfo stbfont;
   GlyphSet *sets[MAX_GLYPHSET];
   float size;
+  float scale;         /* font units to pixels */
   int height;
+  bool monospace;      /* advances snapped to whole pixels, no kerning */
+  int32_t tab_advance;
+  int16_t *ascii_kern; /* NULL for fonts that don't kern (monospace) */
 };
+
+#define ASCII_KERN_FIRST 0x20
+#define ASCII_KERN_COUNT (0x7f - ASCII_KERN_FIRST)
+
+static inline int ascii_kern_index(unsigned left, unsigned right) {
+  unsigned l = left - ASCII_KERN_FIRST, r = right - ASCII_KERN_FIRST;
+  if (l >= ASCII_KERN_COUNT || r >= ASCII_KERN_COUNT) { return -1; }
+  return l * ASCII_KERN_COUNT + r;
+}
 
 
 static SDL_Window *window;
@@ -300,14 +319,20 @@ retry:
     goto retry;
   }
 
-  /* adjust glyph yoffsets and xadvance */
   int ascent, descent, linegap;
   stbtt_GetFontVMetrics(&font->stbfont, &ascent, &descent, &linegap);
-  float scale = stbtt_ScaleForMappingEmToPixels(&font->stbfont, font->size);
-  int scaled_ascent = ascent * scale + 0.5;
+  int scaled_ascent = ascent * font->scale + 0.5;
+  bool kerning = !font->monospace && (font->stbfont.kern || font->stbfont.gpos);
   for (int i = 0; i < 256; i++) {
-    set->glyphs[i].yoff += scaled_ascent;
-    set->glyphs[i].xadvance = floor(set->glyphs[i].xadvance);
+    stbtt_bakedchar *g = &set->glyphs[i];
+    g->yoff += scaled_ascent;
+    if (font->monospace) {
+      g->xadvance = roundf(g->xadvance);
+    }
+    int codepoint = idx * 256 + i;
+    if (kerning && codepoint >= 0x20) {
+      set->glyph_index[i] = stbtt_FindGlyphIndex(&font->stbfont, codepoint);
+    }
   }
 
   return set;
@@ -342,9 +367,10 @@ RenFont* ren_load_font(const char *filename, float size) {
 
   /* load font into buffer */
   fp = fopen(filename, "rb");
-  if (!fp) { return NULL; }
+  if (!fp) { goto fail; }
   /* get size */
-  fseek(fp, 0, SEEK_END); int buf_size = ftell(fp); fseek(fp, 0, SEEK_SET);
+  fseek(fp, 0, SEEK_END); long buf_size = ftell(fp); fseek(fp, 0, SEEK_SET);
+  if (buf_size <= 0) { goto fail; }
   /* load */
   font->data = check_alloc(malloc(buf_size));
   int _ = fread(font->data, 1, buf_size, fp); (void) _;
@@ -358,13 +384,37 @@ RenFont* ren_load_font(const char *filename, float size) {
   /* get height and scale */
   int ascent, descent, linegap;
   stbtt_GetFontVMetrics(&font->stbfont, &ascent, &descent, &linegap);
-  float scale = stbtt_ScaleForMappingEmToPixels(&font->stbfont, size);
-  font->height = (ascent - descent + linegap) * scale + 0.5;
+  font->scale = stbtt_ScaleForMappingEmToPixels(&font->stbfont, size);
+  font->height = (ascent - descent + linegap) * font->scale + 0.5;
 
-  /* make tab and newline glyphs invisible */
-  stbtt_bakedchar *g = get_glyphset(font, '\n')->glyphs;
-  g['\t'].x1 = g['\t'].x0;
-  g['\n'].x1 = g['\n'].x0;
+  /* A font is monospace when a few glyphs of very different widths share
+  ** one advance */
+  int space_advance;
+  stbtt_GetCodepointHMetrics(&font->stbfont, ' ', &space_advance, NULL);
+  font->monospace = true;
+  for (const char *c = "iMW0"; *c; c++) {
+    int advance;
+    stbtt_GetCodepointHMetrics(&font->stbfont, *c, &advance, NULL);
+    if (advance != space_advance) { font->monospace = false; }
+  }
+
+  /* make tab and newline glyphs invisible; `monospace` must be set first, as
+  ** baking depends on it */
+  GlyphSet *set = get_glyphset(font, '\n');
+  set->glyphs['\t'].x1 = set->glyphs['\t'].x0;
+  set->glyphs['\n'].x1 = set->glyphs['\n'].x0;
+  font->tab_advance = glyph_advance(&set->glyphs['\t']);
+
+  if (!font->monospace && (font->stbfont.kern || font->stbfont.gpos)) {
+    font->ascii_kern = check_alloc(malloc(sizeof(int16_t) * ASCII_KERN_COUNT * ASCII_KERN_COUNT));
+    for (int l = 0; l < ASCII_KERN_COUNT; l++) {
+      for (int r = 0; r < ASCII_KERN_COUNT; r++) {
+        int kern = stbtt_GetCodepointKernAdvance(&font->stbfont,
+          ASCII_KERN_FIRST + l, ASCII_KERN_FIRST + r);
+        font->ascii_kern[l * ASCII_KERN_COUNT + r] = lroundf(kern * font->scale * REN_FX);
+      }
+    }
+  }
 
   return font;
 
@@ -384,69 +434,133 @@ void ren_free_font(RenFont *font) {
       free(set);
     }
   }
+  free(font->ascii_kern);
   free(font->data);
   free(font);
 }
 
 
-void ren_set_font_tab_width(RenFont *font, int n) {
-  GlyphSet *set = get_glyphset(font, '\t');
-  set->glyphs['\t'].xadvance = n;
+void ren_set_font_tab_width(RenFont *font, int tab_fx) {
+  font->tab_advance = tab_fx;
 }
 
 
 int ren_get_font_tab_width(RenFont *font) {
-  GlyphSet *set = get_glyphset(font, '\t');
-  return set->glyphs['\t'].xadvance;
+  return font->tab_advance;
+}
+
+
+/* Rounds a fixed point x to the nearest whole pixel, halves rounding up  */
+static inline int fx_round(int32_t x_fx) { return (x_fx + REN_FX / 2) >> 6; }
+static inline int fx_floor(int32_t x_fx) { return x_fx >> 6; }
+static inline int fx_ceil(int32_t x_fx)  { return (x_fx + REN_FX - 1) >> 6; }
+
+
+/* Walks `text` one glyph at a time, keeping the pen position. Every function
+** that measures, hit-tests or draws text goes through it, so they all agree on
+** where each glyph is, kerning included.
+** After `text_walk_next` returns true, `glyph_x` is the pixel x the glyph's
+** origin is drawn at, `glyph_pen` the fractional pen there (after kerning)
+** and `pen` is past the glyph's advance. */
+typedef struct {
+  RenFont *font;
+  const char *p, *start;   /* next char, and the current char */
+  bool render_thread;      /* render thread: only read already baked glyphs */
+  int32_t pen, glyph_pen, tab_advance;
+  unsigned prev_codepoint;
+  int prev_glyph;
+  int glyph_x;
+  GlyphSet *set;
+  stbtt_bakedchar *g;
+} TextWalk;
+
+
+static TextWalk text_walk(RenFont *font, const char *text, int32_t x_fx,
+                          int32_t tab_fx, bool render_thread) {
+  return (TextWalk) { .font = font, .p = text, .pen = x_fx,
+    .tab_advance = tab_fx, .render_thread = render_thread };
+}
+
+
+static inline bool text_walk_next(TextWalk *w) {
+  if (!*w->p) { return false; }
+  unsigned codepoint;
+  w->start = w->p;
+  w->p = utf8_to_codepoint(w->p, &codepoint);
+  w->set = w->render_thread ? get_loaded_glyphset(w->font, codepoint)
+                            : get_glyphset(w->font, codepoint);
+  int i = codepoint & 0xff;
+  w->g = &w->set->glyphs[i];
+
+  /* `glyph_index` is only filled in for fonts that kern */
+  int glyph = w->set->glyph_index[i];
+  if (w->prev_glyph && glyph) {
+    int k = ascii_kern_index(w->prev_codepoint, codepoint);
+    if (k >= 0) {
+      w->pen += w->font->ascii_kern[k];
+    } else {
+      int kern = stbtt_GetGlyphKernAdvance(&w->font->stbfont, w->prev_glyph, glyph);
+      w->pen += lroundf(kern * w->font->scale * REN_FX);
+    }
+  }
+  w->prev_glyph = glyph;
+  w->prev_codepoint = codepoint;
+
+  w->glyph_pen = w->pen;
+  w->glyph_x = fx_round(w->pen) + (int) w->g->xoff;
+  w->pen += codepoint == '\t' ? w->tab_advance : glyph_advance(w->g);
+  return true;
 }
 
 
 int ren_get_font_width(RenFont *font, const char *text) {
-  int x = 0;
-  const char *p = text;
-  unsigned codepoint;
-  while (*p) {
-    p = utf8_to_codepoint(p, &codepoint);
-    GlyphSet *set = get_glyphset(font, codepoint);
-    stbtt_bakedchar *g = &set->glyphs[codepoint & 0xff];
-    x += g->xadvance;
+  TextWalk w = text_walk(font, text, 0, font->tab_advance, false);
+  while (text_walk_next(&w)) {}
+  return w.pen;
+}
+
+
+/* Returns the byte offset in `text` of the character boundary nearest to
+** `x_fx`, measured from the start of the text: a character is included once
+** `x_fx` reaches past its middle. */
+int ren_get_text_offset_at(RenFont *font, const char *text, int x_fx) {
+  TextWalk w = text_walk(font, text, 0, font->tab_advance, false);
+  while (text_walk_next(&w)) {
+    if (w.glyph_pen + (w.pen - w.glyph_pen) / 2 > x_fx) {
+      return w.start - text;
+    }
   }
-  return x;
+  return w.p - text;
 }
 
 
 /* Returns the advance width of `text`, like `ren_get_font_width`, and stores
 ** in `bounds` a rect covering every pixel `ren_draw_text` can touch when
-** drawing it at (x, y). That's the line box (advance width by font height)
+** drawing it at (x_fx, y). That's the line box (advance width by font height)
 ** grown by glyph ink reaching outside it: typographic metrics don't bound
 ** glyph bitmaps, and even the bundled fonts overhang by 1-2px (e.g. `j`, `(`,
-** accented capitals). Glyph positions are computed exactly as in
-** `ren_draw_text`, including its float to int conversion. */
-int ren_get_text_bounds(RenFont *font, const char *text, int x, int y, RenRect *bounds) {
-  int x1 = x, y1 = y, x2 = x, y2 = y + font->height;
-  int pen = x;
-  const char *p = text;
-  unsigned codepoint;
-  while (*p) {
-    p = utf8_to_codepoint(p, &codepoint);
-    GlyphSet *set = get_glyphset(font, codepoint);
-    stbtt_bakedchar *g = &set->glyphs[codepoint & 0xff];
-    int w = g->x1 - g->x0;
-    int h = g->y1 - g->y0;
+** accented capitals). Glyph positions come from the same `TextWalk` as
+** `ren_draw_text`'s. */
+int ren_get_text_bounds(RenFont *font, const char *text, int x_fx, int y, RenRect *bounds) {
+  int x1 = fx_floor(x_fx), y1 = y, x2 = x1, y2 = y + font->height;
+  TextWalk w = text_walk(font, text, x_fx, font->tab_advance, false);
+  while (text_walk_next(&w)) {
+    stbtt_bakedchar *g = w.g;
+    int gw = g->x1 - g->x0;
+    int gh = g->y1 - g->y0;
     /* invisible glyphs (tab, newline) draw nothing */
-    if (w > 0 && h > 0) {
-      int gx = pen + g->xoff;
+    if (gw > 0 && gh > 0) {
+      int gx = w.glyph_x;
       int gy = y + g->yoff;
       if (gx < x1) { x1 = gx; }
       if (gy < y1) { y1 = gy; }
-      if (gx + w > x2) { x2 = gx + w; }
-      if (gy + h > y2) { y2 = gy + h; }
+      if (gx + gw > x2) { x2 = gx + gw; }
+      if (gy + gh > y2) { y2 = gy + gh; }
     }
-    pen += g->xadvance;
   }
-  if (pen > x2) x2 = pen;
+  if (fx_ceil(w.pen) > x2) { x2 = fx_ceil(w.pen); }
   *bounds = (RenRect) { x1, y1, x2 - x1, y2 - y1 };
-  return pen - x;
+  return w.pen - x_fx;
 }
 
 
@@ -531,7 +645,6 @@ void ren_blit_image(RenImage *image, int x, int y) {
 static_assert(sizeof(RenColor) == 4, "RenColor must be a packed 32-bit pixel");
 
 static void draw_glyph(GlyphSet *set, RenRect sub, int x, int y, RenColor color) {
-  if (color.a == 0) { return; }
   if (!clip_image(&sub, &x, &y)) { return; }
 
   uint32_t col = (uint32_t) color.r << 16 | (uint32_t) color.g << 8 | color.b;
@@ -561,20 +674,16 @@ static void draw_glyph(GlyphSet *set, RenRect sub, int x, int y, RenColor color)
 }
 
 
-int ren_draw_text(RenFont *font, const char *text, int x, int y, RenColor color, int tab_width) {
-  RenRect rect;
-  const char *p = text;
-  unsigned codepoint;
-  while (*p) {
-    p = utf8_to_codepoint(p, &codepoint);
-    GlyphSet *set = get_loaded_glyphset(font, codepoint);
-    stbtt_bakedchar *g = &set->glyphs[codepoint & 0xff];
-    rect.x = g->x0;
-    rect.y = g->y0;
-    rect.width = g->x1 - g->x0;
-    rect.height = g->y1 - g->y0;
-    draw_glyph(set, rect, x + g->xoff, y + g->yoff, color);
-    x += codepoint == '\t' ? tab_width : g->xadvance;
+int ren_draw_text(RenFont *font, const char *text, int x_fx, int y, RenColor color, int tab_fx) {
+  TextWalk w = text_walk(font, text, x_fx, tab_fx, true);
+  if (color.a == 0) {
+    while (text_walk_next(&w)) {}
+    return w.pen;
   }
-  return x;
+  while (text_walk_next(&w)) {
+    stbtt_bakedchar *g = w.g;
+    RenRect rect = { g->x0, g->y0, g->x1 - g->x0, g->y1 - g->y0 };
+    draw_glyph(w.set, rect, w.glyph_x, y + g->yoff, color);
+  }
+  return w.pen;
 }

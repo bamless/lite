@@ -943,17 +943,6 @@ function MarkdownView:draw_run_selection(run, first, last, ox, oy)
   renderer.draw_rect(ox + x1, oy + run.line.y, x2 - x1, run.line.h, style.selection)
 end
 
-local function offset_at(run, x)
-  local offset, width = 0, 0
-  for char in common.utf8_chars(run.text) do
-    local w = run.font:get_width(char)
-    if width + w / 2 > x then break end
-    width, offset = width + w, offset + #char
-  end
-  return offset
-end
-
-
 function MarkdownView:get_position_at(x, y)
   local ox, oy = self:get_content_offset()
   x, y = x - ox, y - oy
@@ -967,8 +956,8 @@ function MarkdownView:get_position_at(x, y)
     end
   end
   if not best then return nil end
-  return { index = best.index, offset = offset_at(best, x - best.x) },
-      best_dy == 0 and best_dx == 0
+  local offset = best.font:get_offset_at(best.text, x - best.x)
+  return { index = best.index, offset = offset }, best_dy == 0 and best_dx == 0
 end
 
 local function is_word_char(char)

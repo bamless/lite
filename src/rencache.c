@@ -35,7 +35,6 @@ static_assert(FRAMES_IN_FLIGHT == 2, "Only a max of two frames in flight is supp
 
 enum { SET_CLIP, DRAW_TEXT, DRAW_RECT, DRAW_IMAGE };
 
-
 typedef struct {
   RenRect rect;
   RenFont *font;
@@ -43,8 +42,8 @@ typedef struct {
   unsigned image_id;
   int type, size;
   RenColor color;
-  int tab_width;
-  int origin_x, origin_y;
+  int tab_width;          /* text: `1/REN_FX` px */
+  int origin_x, origin_y; /* text: x in `1/REN_FX` px; images: whole px */
 } Command;
 
 
@@ -294,10 +293,10 @@ void rencache_draw_image(RenImage *image, int x, int y) {
 }
 
 
-int rencache_draw_text(RenFont *font, const char *text, int x, int y, RenColor color) {
+int rencache_draw_text(RenFont *font, const char *text, int x_fx, int y, RenColor color) {
   /* also bakes the glyphs the render thread will need */
   RenRect bounds;
-  int width = ren_get_text_bounds(font, text, x, y, &bounds);
+  int width = ren_get_text_bounds(font, text, x_fx, y, &bounds);
 
   if (rects_overlap(screen_rect, bounds)) {
     int sz = strlen(text) + 1;
@@ -307,13 +306,13 @@ int rencache_draw_text(RenFont *font, const char *text, int x, int y, RenColor c
       cmd->color = color;
       cmd->font = font;
       cmd->rect = bounds;
-      cmd->origin_x = x;
+      cmd->origin_x = x_fx;
       cmd->origin_y = y;
       cmd->tab_width = ren_get_font_tab_width(font);
     }
   }
 
-  return x + width;
+  return x_fx + width;
 }
 
 

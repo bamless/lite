@@ -1,3 +1,4 @@
+#include <math.h>
 #include "api.h"
 #include "renderer.h"
 #include "rencache.h"
@@ -87,11 +88,11 @@ static int f_draw_rect(lua_State *L) {
 static int f_draw_text(lua_State *L) {
   RenFont **font = luaL_checkudata(L, 1, API_TYPE_FONT);
   const char *text = luaL_checkstring(L, 2);
-  int x = luaL_checknumber(L, 3);
+  int x_fx = lround(luaL_checknumber(L, 3) * REN_FX);
   int y = luaL_checknumber(L, 4);
   RenColor color = checkcolor(L, 5, 255);
-  x = rencache_draw_text(*font, text, x, y, color);
-  lua_pushnumber(L, x);
+  x_fx = rencache_draw_text(*font, text, x_fx, y, color);
+  lua_pushnumber(L, x_fx / (double) REN_FX);
   return 1;
 }
 

@@ -1,3 +1,4 @@
+#include <math.h>
 #include "api.h"
 #include "renderer.h"
 #include "rencache.h"
@@ -16,8 +17,8 @@ static int f_load(lua_State *L) {
 
 static int f_set_tab_width(lua_State *L) {
   RenFont **self = luaL_checkudata(L, 1, API_TYPE_FONT);
-  int n = luaL_checknumber(L, 2);
-  ren_set_font_tab_width(*self, n);
+  int n_fx = lround(luaL_checknumber(L, 2) * REN_FX);
+  ren_set_font_tab_width(*self, n_fx);
   return 0;
 }
 
@@ -32,7 +33,16 @@ static int f_gc(lua_State *L) {
 static int f_get_width(lua_State *L) {
   RenFont **self = luaL_checkudata(L, 1, API_TYPE_FONT);
   const char *text = luaL_checkstring(L, 2);
-  lua_pushnumber(L, ren_get_font_width(*self, text) );
+  lua_pushnumber(L, ren_get_font_width(*self, text) / (double) REN_FX);
+  return 1;
+}
+
+
+static int f_get_offset_at(lua_State *L) {
+  RenFont **self = luaL_checkudata(L, 1, API_TYPE_FONT);
+  const char *text = luaL_checkstring(L, 2);
+  int x_fx = lround(luaL_checknumber(L, 3) * REN_FX);
+  lua_pushinteger(L, ren_get_text_offset_at(*self, text, x_fx));
   return 1;
 }
 
@@ -49,6 +59,7 @@ static const luaL_Reg lib[] = {
   { "load",          f_load          },
   { "set_tab_width", f_set_tab_width },
   { "get_width",     f_get_width     },
+  { "get_offset_at", f_get_offset_at },
   { "get_height",    f_get_height    },
   { NULL, NULL }
 };

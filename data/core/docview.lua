@@ -161,7 +161,7 @@ end
 
 
 function DocView:get_visible_line_range()
-  local x, y, x2, y2 = self:get_content_bounds()
+  local _, y, _, y2 = self:get_content_bounds()
   local lh = self:get_line_height()
   local minline = math.max(1, math.floor(y / lh))
   local maxline = math.min(#self.doc.lines, math.floor(y2 / lh) + 1)
@@ -178,19 +178,7 @@ end
 
 function DocView:get_x_offset_col(line, x)
   local text = self.doc.lines[line]
-
-  local xoffset, last_i, i = 0, 1, 1
-  for char in common.utf8_chars(text) do
-    local w = self:get_font():get_width(char)
-    if xoffset >= x then
-      return (xoffset - x > w / 2) and last_i or i
-    end
-    xoffset = xoffset + w
-    last_i = i
-    i = i + #char
-  end
-
-  return #text
+  return math.min(self:get_font():get_offset_at(text, x) + 1, #text)
 end
 
 

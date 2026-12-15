@@ -28,16 +28,21 @@ void ren_get_image_size(RenImage *image, int *width, int *height);
 unsigned ren_get_image_id(RenImage *image);
 void ren_free_image(RenImage *image);
 
+/* Horizontal text positions and widths are fixed point in `1/REN_FX` pixels,
+** so proportional fonts can keep their fractional advances */
+#define REN_FX 64
+
 RenFont* ren_load_font(const char *filename, float size);
 void ren_free_font(RenFont *font);
-void ren_set_font_tab_width(RenFont *font, int n);
+void ren_set_font_tab_width(RenFont *font, int tab_fx);
 int ren_get_font_tab_width(RenFont *font);
 int ren_get_font_width(RenFont *font, const char *text);
-int ren_get_text_bounds(RenFont *font, const char *text, int x, int y, RenRect *bounds);
+int ren_get_text_bounds(RenFont *font, const char *text, int x_fx, int y, RenRect *bounds);
+int ren_get_text_offset_at(RenFont *font, const char *text, int x_fx);
 int ren_get_font_height(RenFont *font);
 
 void ren_draw_rect(RenRect rect, RenColor color);
 void ren_blit_image(RenImage *image, int x, int y);
-int ren_draw_text(RenFont *font, const char *text, int x, int y, RenColor color, int tab_width);
+int ren_draw_text(RenFont *font, const char *text, int x_fx, int y, RenColor color, int tab_fx);
 
 #endif
