@@ -401,7 +401,10 @@ RenFont* ren_load_font(const char *filename, float size) {
 
   font->file = font_file_acquire(filename);
   if (!font->file) { goto fail; }
-  if (!stbtt_InitFont(&font->stbfont, font->file->data, 0)) { goto fail; }
+  /* 0 for a plain font, the first font's offset in a collection (.ttc), -1
+  ** if the file is neither. TODO: let a font name pick another index */
+  int offset = stbtt_GetFontOffsetForIndex(font->file->data, 0);
+  if (offset < 0 || !stbtt_InitFont(&font->stbfont, font->file->data, offset)) { goto fail; }
 
   /* get height and scale */
   int ascent, descent, linegap;
@@ -479,7 +482,7 @@ int ren_get_font_tab_width(RenFont *font) {
 typedef struct {
   RenFont *font;
   const char *p, *start;   /* next char, and the current char */
-  bool render_thread;      /* render thread: only read already baked glyphs */
+  bool render_thread;      /* render thread: only read already loaded metrics */
   int32_t pen, glyph_pen, tab_advance;
   unsigned prev_codepoint;
   int prev_glyph;

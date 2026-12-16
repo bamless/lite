@@ -312,7 +312,7 @@ void rencache_draw_image(RenImage *image, int x, int y) {
 
 
 int rencache_draw_text(RenFont *font, const char *text, int x_fx, int y, RenColor color) {
-  /* also bakes the glyphs the render thread will need */
+  /* also loads the glyph metrics the render thread will need */
   RenRect bounds;
   int width = ren_get_text_bounds(font, text, x_fx, y, &bounds);
 
