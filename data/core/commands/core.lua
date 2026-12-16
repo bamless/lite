@@ -99,3 +99,21 @@ command.add(nil, {
     end
   end,
 })
+
+
+-- only in dev builds
+if renderer.dump_glyph_cache then
+  command.add(nil, {
+    ["core:dump-glyph-cache"] = function()
+      local dir = system.absolute_path(".") .. os.date("/glyph-cache-%Y%m%d-%H%M%S")
+      local ok, err = system.mkdir(dir)
+      if not ok then
+        core.error("Cannot create %s: %s", dir, err)
+        return
+      end
+      renderer.dump_glyph_cache(dir)
+      core.request_redraw() -- the dump rides on the next frame
+      core.log("Dumping the glyph cache to %s", dir)
+    end,
+  })
+end

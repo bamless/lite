@@ -17,6 +17,9 @@ void rencache_wait_idle(void);
 void rencache_unlock_window(void);
 
 void rencache_show_debug(bool enable);
+#ifdef LITE_DEV
+void rencache_dump_glyph_cache(const char *dir);  /* done by the next frame */
+#endif
 void rencache_free_font(RenFont *font);
 void rencache_free_image(RenImage *image);
 void rencache_set_clip_rect(RenRect rect);

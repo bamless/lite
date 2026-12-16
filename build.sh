@@ -12,6 +12,12 @@ else
   build="debug"
 fi
 
+# developer tooling, e.g. the `core:dump-glyph-cache` command
+if [[ $* == *dev* ]]; then
+  build="$build+dev"
+  cflags="$cflags -DLITE_DEV"
+fi
+
 if [[ $* == *windows* ]]; then
   platform="windows"
   outfile="lite.exe"

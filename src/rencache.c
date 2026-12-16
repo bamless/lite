@@ -80,6 +80,9 @@ typedef struct {
   RenRect screen_rect;
   bool invalidate;
   bool show_debug;
+#ifdef LITE_DEV
+  char *dump_dir;  /* dump the glyph cache here after drawing */
+#endif
   FreeList frees;
 } Frame;
 
@@ -108,6 +111,9 @@ static bool slot_acquired;
 static FreeList pending_frees;
 static bool pending_invalidate;
 static bool show_debug;
+#ifdef LITE_DEV
+static char *pending_dump_dir;
+#endif
 static RenRect screen_rect;
 
 /* Render thread only. */
@@ -250,6 +256,18 @@ static void push_free(int type, void *ptr) {
 void rencache_show_debug(bool enable) {
   show_debug = enable;
 }
+
+
+#ifdef LITE_DEV
+void rencache_dump_glyph_cache(const char *dir) {
+  free(pending_dump_dir);
+  pending_dump_dir = strdup(dir);
+  if (!pending_dump_dir) {
+    fprintf(stderr, "Fatal error: memory allocation failed\n");
+    exit(EXIT_FAILURE);
+  }
+}
+#endif
 
 
 void rencache_free_font(RenFont *font) {
@@ -400,6 +418,10 @@ void rencache_end_frame(void) {
   f->invalidate = pending_invalidate;
   pending_invalidate = false;
   f->show_debug = show_debug;
+#ifdef LITE_DEV
+  f->dump_dir = pending_dump_dir;
+  pending_dump_dir = NULL;
+#endif
 
   record_idx = (record_idx + 1) % FRAMES_IN_FLIGHT;
 
@@ -449,8 +471,8 @@ static unsigned hash_command_for_cells(const Command *cmd) {
                 "`rect` must be the first member of `Command` for correct cell hashing");
   unsigned h = HASH_INITIAL;
   /* Hash everything about a command except its bounds: its rect is folded in per
-  ** cell by `update_overlapping_cells`, so that a command which grows or shrinks
-  ** leaves the cells it already covered unchanged. */
+  ** cell by `update_overlapping_cells`, so that a command that only grows or shrinks
+  ** without moving leaves the cells it already covered unchanged. */
   hash(&h, (char*)cmd + sizeof(RenRect), cmd->size - sizeof(RenRect));
   return h;
 }
@@ -587,6 +609,14 @@ static void render_frame(Frame *f) {
   rencache_lock_window();
   ren_update_rects(rect_buf, rect_count);
   rencache_unlock_window();
+
+#ifdef LITE_DEV
+  if (f->dump_dir) {
+    ren_dump_glyph_cache(f->dump_dir);
+    free(f->dump_dir);
+    f->dump_dir = NULL;
+  }
+#endif
 
   if (!presented_once) {
     presented_once = true;

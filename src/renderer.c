@@ -816,6 +816,54 @@ static void glyph_cache_free(void) {
   atlas_page_count = 0;
 }
 
+#ifdef LITE_DEV
+void ren_dump_glyph_cache(const char *dir) {
+  char path[4096];
+  snprintf(path, sizeof(path), "%s/pages.txt", dir);
+  FILE *info = fopen(path, "w");
+  if (!info) {
+    fprintf(stderr, "glyph cache: cannot write %s\n", path);
+    return;
+  }
+  fprintf(info, "frame %llu pages %d size %d sets %d ways %d\n",
+          (unsigned long long) frame_count, atlas_page_count, ATLAS_PAGE_SIZE,
+          GLYPH_SETS, GLYPH_WAYS);
+
+  for (int p = 0; p < atlas_page_count; p++) {
+    AtlasPage *page = &atlas_pages[p];
+    snprintf(path, sizeof(path), "%s/page_%d.pgm", dir, p);
+    FILE *fp = fopen(path, "wb");
+    if (!fp) {
+      fprintf(stderr, "glyph cache: cannot write %s\n", path);
+    } else {
+      fprintf(fp, "P5\n%d %d\n255\n", ATLAS_PAGE_SIZE, ATLAS_PAGE_SIZE);
+      /* rows from `bottom` down may hold stale pixels from before the page was emptied */
+      static const uint8_t blank[ATLAS_PAGE_SIZE];
+      for (int y = 0; y < ATLAS_PAGE_SIZE; y++) {
+        fwrite(y < page->bottom ? page->pixels + y * ATLAS_PAGE_SIZE : blank, 1, ATLAS_PAGE_SIZE, fp);
+      }
+      fclose(fp);
+    }
+
+    int entries = 0;
+    for (int s = 0; s < GLYPH_SETS; s++) {
+      for (int w = 0; w < GLYPH_WAYS; w++) {
+        if (glyph_entry_valid(&glyph_sets[s][w]) && glyph_sets[s][w].page == p) { entries++; }
+      }
+    }
+    fprintf(info, "page %d generation %u last_used %llu bottom %d shelves %d entries %d\n",
+            p, page->generation, (unsigned long long) page->last_used, page->bottom,
+            page->shelf_count, entries);
+    for (int i = 0; i < page->shelf_count; i++) {
+      Shelf *s = &page->shelves[i];
+      fprintf(info, "shelf %d %d %d %d\n", p, s->y, s->height, s->x);
+    }
+  }
+  fclose(info);
+  fprintf(stderr, "glyph cache: %d pages written to %s\n", atlas_page_count, dir);
+}
+#endif
+
 
 static void draw_glyph(const uint8_t *src, int stride, RenRect sub, int x, int y, RenColor color) {
   if (!clip_image(&sub, &x, &y)) { return; }

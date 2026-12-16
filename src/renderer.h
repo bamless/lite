@@ -45,4 +45,8 @@ void ren_draw_rect(RenRect rect, RenColor color);
 void ren_blit_image(RenImage *image, int x, int y);
 int ren_draw_text(RenFont *font, const char *text, int x_fx, int y, RenColor color, int tab_fx);
 
+#ifdef LITE_DEV
+void ren_dump_glyph_cache(const char *dir);
+#endif
+
 #endif

@@ -29,6 +29,14 @@ static int f_show_debug(lua_State *L) {
 }
 
 
+#ifdef LITE_DEV
+static int f_dump_glyph_cache(lua_State *L) {
+  rencache_dump_glyph_cache(luaL_checkstring(L, 1));
+  return 0;
+}
+#endif
+
+
 static int f_get_size(lua_State *L) {
   int w, h;
   rencache_get_size(&w, &h);
@@ -108,6 +116,9 @@ static int f_draw_image(lua_State *L) {
 
 static const luaL_Reg lib[] = {
   { "show_debug",       f_show_debug       },
+#ifdef LITE_DEV
+  { "dump_glyph_cache", f_dump_glyph_cache },
+#endif
   { "get_size",         f_get_size         },
   { "has_vsync",        f_has_vsync        },
   { "get_present_time", f_get_present_time },
