@@ -31,6 +31,7 @@ typedef struct FontFile {
   char *path;
   void *data;
   int refs;
+  int16_t *ascii_kern;  /* font units; built by the first kerning font, NULL until then */
 } FontFile;
 
 struct RenFont {
@@ -44,7 +45,6 @@ struct RenFont {
   bool monospace;                     /* advances snapped to whole pixels, no kerning */
   bool kerning;
   int32_t tab_advance;
-  int16_t *ascii_kern;                /* NULL for fonts that don't kern (monospace) */
 };
 
 static SDL_Window *window;
@@ -386,6 +386,7 @@ static void font_file_release(FontFile *file) {
   if (last) {
     free(file->path);
     free(file->data);
+    free(file->ascii_kern);
     free(file);
   }
 }
@@ -427,15 +428,16 @@ RenFont* ren_load_font(const char *filename, float size) {
   tab->w = tab->h = newline->w = newline->h = 0;
   font->tab_advance = glyph_advance(tab);
 
-  if (font->kerning) {
-    font->ascii_kern = check_alloc(malloc(sizeof(int16_t) * ASCII_KERN_COUNT * ASCII_KERN_COUNT));
+  /* load ASCII kerning pairs in font units once */
+  if (font->kerning && !font->file->ascii_kern) {
+    int16_t *kern = check_alloc(malloc(sizeof(int16_t) * ASCII_KERN_COUNT * ASCII_KERN_COUNT));
     for (int l = 0; l < ASCII_KERN_COUNT; l++) {
       for (int r = 0; r < ASCII_KERN_COUNT; r++) {
-        int kern = stbtt_GetCodepointKernAdvance(&font->stbfont,
+        kern[l * ASCII_KERN_COUNT + r] = stbtt_GetCodepointKernAdvance(&font->stbfont,
           ASCII_KERN_FIRST + l, ASCII_KERN_FIRST + r);
-        font->ascii_kern[l * ASCII_KERN_COUNT + r] = lroundf(kern * font->scale * REN_FX);
       }
     }
+    font->file->ascii_kern = kern;
   }
 
   return font;
@@ -453,7 +455,6 @@ void ren_free_font(RenFont *font) {
     for (int i = 0; i < 256; i++) { free(font->planes[p][i]); }
     free(font->planes[p]);
   }
-  free(font->ascii_kern);
   font_file_release(font->file);
   free(font);
 }
@@ -513,12 +514,11 @@ static inline bool text_walk_next(TextWalk *w) {
   int glyph = w->font->kerning && codepoint >= 0x20 ? w->m->glyph : 0;
   if (w->prev_glyph && glyph) {
     int k = ascii_kern_index(w->prev_codepoint, codepoint);
-    if (k >= 0) {
-      w->pen += w->font->ascii_kern[k];
-    } else {
-      int kern = stbtt_GetGlyphKernAdvance(&w->font->stbfont, w->prev_glyph, glyph);
-      w->pen += lroundf(kern * w->font->scale * REN_FX);
-    }
+    int kern = k >= 0 ? w->font->file->ascii_kern[k]
+                      : stbtt_GetGlyphKernAdvance(&w->font->stbfont, w->prev_glyph, glyph);
+    /* rounds half away from zero, like `lroundf` */
+    float kern_fx = kern * w->font->scale * REN_FX;
+    w->pen += kern_fx < 0 ? -(int32_t) (0.5f - kern_fx) : (int32_t) (kern_fx + 0.5f);
   }
   w->prev_glyph = glyph;
   w->prev_codepoint = codepoint;
