@@ -10,8 +10,15 @@
 
 #define MAX_CODEPOINT    0x10FFFF
 #define PLANE_COUNT      17   /* Unicode planes of 0x10000 codepoints */
+
 #define ASCII_KERN_FIRST 0x20
 #define ASCII_KERN_COUNT (0x7f - ASCII_KERN_FIRST)
+
+/* glyphs are placed at fractional x, to a `1/GLYPH_PHASES` fraction of a pixel */
+#define GLYPH_PHASE_BITS 2
+#define GLYPH_PHASES     (1 << GLYPH_PHASE_BITS)
+
+static_assert((GLYPH_PHASES & (GLYPH_PHASES - 1)) == 0, "GLYPH_PHASES must be a power of two");
 
 struct RenImage {
   RenColor *pixels;
@@ -22,7 +29,7 @@ struct RenImage {
 typedef struct {
   int glyph;          /* font glyph index, 0 if the font lacks it */
   int16_t xoff, yoff; /* bitmap position from the pen and the line top */
-  int16_t w, h;       /* bitmap size; 0 for glyphs that draw nothing */
+  int16_t w, h;       /* bitmap size, wide enough for every phase. 0 for glyphs that draw nothing */
   float xadvance;     /* rounded to whole pixels for monospace fonts */
 } GlyphMetrics;
 
@@ -31,7 +38,7 @@ typedef struct FontFile {
   char *path;
   void *data;
   int refs;
-  int16_t *ascii_kern;  /* font units; built by the first kerning font, NULL until then */
+  int16_t *ascii_kern; /* in font units, built by the first kerning font */
 } FontFile;
 
 struct RenFont {
@@ -306,16 +313,26 @@ void ren_free_image(RenImage *image) {
 
 static GlyphMetrics* load_metrics(RenFont *font, int idx) {
   GlyphMetrics *block = check_alloc(calloc(256, sizeof(GlyphMetrics)));
+
   int ascent;
   stbtt_GetFontVMetrics(&font->stbfont, &ascent, NULL, NULL);
   int scaled_ascent = ascent * font->scale + 0.5;
+
   for (int i = 0; i < 256; i++) {
     GlyphMetrics *m = &block[i];
+
     int advance, x0, y0, x1, y1;
     m->glyph = stbtt_FindGlyphIndex(&font->stbfont, idx * 256 + i);
     stbtt_GetGlyphHMetrics(&font->stbfont, m->glyph, &advance, NULL);
     stbtt_GetGlyphBitmapBox(&font->stbfont, m->glyph, font->scale, font->scale,
                             &x0, &y0, &x1, &y1);
+
+    int shifted_x1;
+    stbtt_GetGlyphBitmapBoxSubpixel(&font->stbfont, m->glyph, font->scale, font->scale,
+                                    (GLYPH_PHASES - 1) / (float) GLYPH_PHASES, 0,
+                                    NULL, NULL, &shifted_x1, NULL);
+    if (x1 > x0 && shifted_x1 > x1) { x1 = shifted_x1; }
+
     m->xoff = x0;
     m->yoff = y0 + scaled_ascent;
     m->w = x1 - x0;
@@ -323,6 +340,7 @@ static GlyphMetrics* load_metrics(RenFont *font, int idx) {
     m->xadvance = font->scale * advance;
     if (font->monospace) { m->xadvance = roundf(m->xadvance); }
   }
+
   return block;
 }
 
@@ -473,12 +491,14 @@ int ren_get_font_tab_width(RenFont *font) {
 }
 
 
-/* Walks `text` one glyph at a time, keeping the pen position. Every function
+/* walks `text` one glyph at a time, keeping the pen position. Every function
 ** that measures, hit-tests or draws text goes through it, so they all agree on
 ** where each glyph is, kerning included.
-** After `text_walk_next` returns true, `glyph_x` is the pixel x the glyph's
-** origin is drawn at, `glyph_pen` the fractional pen there (after kerning)
-** and `pen` is past the glyph's advance. */
+**
+** after `text_walk_next` returns true, `glyph_x` is the pixel x the glyph's
+** bitmap is drawn at, `phase` the bitmap's shift in `GLYPH_PHASES` fractions
+** of a pixel, `glyph_pen` the fractional pen there (after kerning) and `pen`
+** is past the glyph's advance. */
 typedef struct {
   RenFont *font;
   const char *p, *start;   /* next char, and the current char */
@@ -486,7 +506,7 @@ typedef struct {
   int32_t pen, glyph_pen, tab_advance;
   unsigned prev_codepoint;
   int prev_glyph;
-  int glyph_x;
+  int glyph_x, phase;
   GlyphMetrics *m;
 } TextWalk;
 
@@ -527,8 +547,13 @@ static inline bool text_walk_next(TextWalk *w) {
   w->prev_codepoint = codepoint;
 
   w->glyph_pen = w->pen;
-  w->glyph_x = fx_round(w->pen) + w->m->xoff;
+
+  /* the pen rounded to the nearest phase */
+  int32_t phased = fx_round(w->pen * GLYPH_PHASES);
+  w->phase = phased & (GLYPH_PHASES - 1);
+  w->glyph_x = (phased >> GLYPH_PHASE_BITS) + w->m->xoff;
   w->pen += codepoint == '\t' ? w->tab_advance : glyph_advance(w->m);
+
   return true;
 }
 
@@ -671,7 +696,7 @@ void ren_blit_image(RenImage *image, int x, int y) {
 #define ATLAS_PAGE_SIZE   512
 #define ATLAS_PAGE_COUNT  8
 #define ATLAS_MAX_SHELVES 64
-#define GLYPH_SET_BITS    10
+#define GLYPH_SET_BITS    11
 #define GLYPH_SETS        (1 << GLYPH_SET_BITS)
 #define GLYPH_WAYS        8
 
@@ -688,19 +713,20 @@ typedef struct {
 
 typedef struct {
   uint32_t font_id;
-  int glyph;
+  uint16_t glyph;
   int16_t x, y;
   uint8_t page;
-  uint32_t generation;  /* the page's generation when cached; 0: empty way */
-  uint64_t last_used;   /* `frame_count` the glyph was last drawn */
+  uint8_t phase;
+  uint32_t generation;  /* the page's generation when cached. when 0: empty way */
+  uint32_t last_used;   /* `frame_count` the glyph was last drawn */
 } GlyphEntry;
 
 static AtlasPage atlas_pages[ATLAS_PAGE_COUNT];
 static int atlas_page_count;
 static GlyphEntry glyph_sets[GLYPH_SETS][GLYPH_WAYS];
 
-static inline unsigned glyph_hash(uint32_t font_id, int glyph) {
-  uint32_t key = font_id << 16 | (uint32_t) glyph;
+static inline unsigned glyph_hash(uint32_t font_id, int glyph, int phase) {
+  uint32_t key = (font_id << 16 | (uint32_t) glyph) * GLYPH_PHASES + phase;
   return (key * 0x9E3779B1u) >> (32 - GLYPH_SET_BITS);
 }
 
@@ -769,7 +795,7 @@ static int atlas_place(int w, int h, int *x, int *y) {
   return page;
 }
 
-static const uint8_t* glyph_cache_get(RenFont *font, const GlyphMetrics *m) {
+static const uint8_t* glyph_cache_get(RenFont *font, const GlyphMetrics *m, int phase) {
   if (m->w > ATLAS_PAGE_SIZE || m->h > ATLAS_PAGE_SIZE) {
     // TODO: give oversized glyphs (font sizes of ~400px) a page of their own.
     static bool warned;
@@ -780,11 +806,12 @@ static const uint8_t* glyph_cache_get(RenFont *font, const GlyphMetrics *m) {
     return NULL;
   }
 
-  GlyphEntry *set = glyph_sets[glyph_hash(font->id, m->glyph)];
+  GlyphEntry *set = glyph_sets[glyph_hash(font->id, m->glyph, phase)];
   GlyphEntry *entry = NULL;
   for (int i = 0; i < GLYPH_WAYS; i++) {
     GlyphEntry *e = &set[i];
-    if (e->font_id == font->id && e->glyph == m->glyph && glyph_entry_valid(e)) {
+    if (e->font_id == font->id && e->glyph == m->glyph && e->phase == phase
+        && glyph_entry_valid(e)) {
       entry = e;
       break;
     }
@@ -794,15 +821,28 @@ static const uint8_t* glyph_cache_get(RenFont *font, const GlyphMetrics *m) {
     int x, y;
     int page = atlas_place(m->w, m->h, &x, &y);
     uint8_t *dst = atlas_pages[page].pixels + x + y * ATLAS_PAGE_SIZE;
-    stbtt_MakeGlyphBitmap(&font->stbfont, dst, m->w, m->h, ATLAS_PAGE_SIZE,
-                          font->scale, font->scale, m->glyph);
+
+    /* a shift can move the bitmap's left edge a pixel right of `m->xoff`:
+    ** rasterize past that column, and clear it */
+    float shift = phase / (float) GLYPH_PHASES;
+    int shifted_x0;
+    stbtt_GetGlyphBitmapBoxSubpixel(&font->stbfont, m->glyph, font->scale, font->scale,
+                                    shift, 0, &shifted_x0, NULL, NULL, NULL);
+    int skip = shifted_x0 - m->xoff;
+    assert(skip >= 0 && skip <= 1);
+    for (int j = 0; j < m->h && skip; j++) { dst[j * ATLAS_PAGE_SIZE] = 0; }
+    stbtt_MakeGlyphBitmapSubpixel(&font->stbfont, dst + skip, m->w - skip, m->h,
+                                  ATLAS_PAGE_SIZE, font->scale, font->scale, shift, 0,
+                                  m->glyph);
+
     entry = &set[0];
     for (int i = 0; i < GLYPH_WAYS; i++) {
       GlyphEntry *e = &set[i];
       if (!glyph_entry_valid(e)) { entry = e; break; }
       if (e->last_used < entry->last_used) { entry = e; }
     }
-    *entry = (GlyphEntry) { font->id, m->glyph, x, y, page, atlas_pages[page].generation, 0 };
+    *entry = (GlyphEntry) { font->id, m->glyph, x, y, page, phase,
+                            atlas_pages[page].generation, 0 };
   }
 
   AtlasPage *page = &atlas_pages[entry->page];
@@ -914,7 +954,7 @@ int ren_draw_text(RenFont *font, const char *text, int x_fx, int y, RenColor col
         || gx + m->w <= clip.left || gy + m->h <= clip.top) {
       continue;
     }
-    const uint8_t *bitmap = glyph_cache_get(font, m);
+    const uint8_t *bitmap = glyph_cache_get(font, m, w.phase);
     if (bitmap) {
       draw_glyph(bitmap, ATLAS_PAGE_SIZE, (RenRect) { 0, 0, m->w, m->h }, gx, gy, color);
     }
