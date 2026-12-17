@@ -606,9 +606,13 @@ static void render_frame(Frame *f) {
     }
   }
 
-  rencache_lock_window();
-  ren_update_rects(rect_buf, rect_count);
-  rencache_unlock_window();
+  bool skip_present = rect_count == 0 && presented_once;
+
+  if (!skip_present) {
+    rencache_lock_window();
+    ren_update_rects(rect_buf, rect_count);
+    rencache_unlock_window();
+  }
 
 #ifdef LITE_DEV
   if (f->dump_dir) {
@@ -629,7 +633,11 @@ static void render_frame(Frame *f) {
     }
   }
 
-  if (!SDL_AtomicGet(&stop)) {
+  if (skip_present) {
+    SDL_LockMutex(published_lock);
+    last_present_time = 0;
+    SDL_UnlockMutex(published_lock);
+  } else if (!SDL_AtomicGet(&stop)) {
     uint64_t start = SDL_GetPerformanceCounter();
     rencache_lock_window();
     ren_present();
