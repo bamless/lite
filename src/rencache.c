@@ -99,7 +99,6 @@ static SDL_sem *first_upload_sem;  /* first-frame handshake, see `end_frame` */
 static SDL_sem *window_shown_sem;
 static SDL_atomic_t stop;
 static SDL_mutex *published_lock;
-static SDL_mutex *window_lock;
 static double last_present_time;
 
 /* Lua thread only. */
@@ -360,24 +359,6 @@ void rencache_get_size(int *w, int *h) {
 }
 
 
-void rencache_lock_window(void) {
-  if (threaded) { SDL_LockMutex(window_lock); }
-}
-
-
-void rencache_unlock_window(void) {
-  if (threaded) { SDL_UnlockMutex(window_lock); }
-}
-
-
-/* Waits until the render thread has finished every submitted frame. */
-void rencache_wait_idle(void) {
-  if (!threaded || !slot_acquired) { return; }
-  SDL_SemWait(free_slots);
-  SDL_SemPost(free_slots);
-}
-
-
 double rencache_get_present_time(void) {
   SDL_LockMutex(published_lock);
   double t = last_present_time;
@@ -504,9 +485,7 @@ static void update_overlapping_cells(RenRect r, unsigned cmd_hash) {
 
 static void render_frame(Frame *f) {
   int w, h;
-  rencache_lock_window();
   ren_update_size(&w, &h);
-  rencache_unlock_window();
 
   RenRect framebuffer_rect = { 0, 0, min(w, MAX_SCREEN_WIDTH), min(h, MAX_SCREEN_HEIGHT) };
   RenRect screen = intersect_rects(f->screen_rect, framebuffer_rect);
@@ -609,9 +588,7 @@ static void render_frame(Frame *f) {
   bool skip_present = rect_count == 0 && presented_once;
 
   if (!skip_present) {
-    rencache_lock_window();
     ren_update_rects(rect_buf, rect_count);
-    rencache_unlock_window();
   }
 
 #ifdef LITE_DEV
@@ -639,9 +616,7 @@ static void render_frame(Frame *f) {
     SDL_UnlockMutex(published_lock);
   } else if (!SDL_AtomicGet(&stop)) {
     uint64_t start = SDL_GetPerformanceCounter();
-    rencache_lock_window();
     ren_present();
-    rencache_unlock_window();
     double elapsed = (SDL_GetPerformanceCounter() - start) / (double) SDL_GetPerformanceFrequency();
     SDL_LockMutex(published_lock);
     last_present_time = elapsed;
@@ -691,8 +666,7 @@ void rencache_init(SDL_Window *win) {
 
   free_slots = SDL_CreateSemaphore(FRAMES_IN_FLIGHT);
   published_lock = SDL_CreateMutex();
-  window_lock = SDL_CreateMutex();
-  if (!free_slots || !published_lock || !window_lock) {
+  if (!free_slots || !published_lock) {
     fprintf(stderr, "Fatal error: could not create the renderer's locks: %s\n", SDL_GetError());
     exit(EXIT_FAILURE);
   }
