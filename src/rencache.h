@@ -10,7 +10,6 @@ extern uint32_t render_event_type;
 void rencache_init(SDL_Window *window);
 void rencache_shutdown(void);
 void rencache_get_size(int *w, int *h);
-double rencache_get_present_time(void);
 
 
 void rencache_show_debug(bool enable);
@@ -25,6 +24,6 @@ int  rencache_draw_text(RenFont *font, const char *text, int x_fx, int y, RenCol
 void rencache_draw_image(RenImage *image, int x, int y);
 void rencache_invalidate(void);
 void rencache_begin_frame(void);
-void rencache_end_frame(void);
+void rencache_end_frame(double fps);
 
 #endif

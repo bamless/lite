@@ -7,6 +7,7 @@
 #include <string.h>
 #include "renderer.h"
 #include "rencache.h"
+#include "api/api.h"
 
 /* A cache over the software renderer -- all drawing operations are stored as
 ** commands when issued. At the end of the frame we write the commands to a grid
@@ -78,10 +79,11 @@ typedef struct {
   alignas(Command) char commands[COMMAND_BUF_SIZE];
   int size;
   RenRect screen_rect;
+  double period;
   bool invalidate;
   bool show_debug;
 #ifdef LITE_DEV
-  char *dump_dir;  /* dump the glyph cache here after drawing */
+  char *dump_dir;
 #endif
   FreeList frees;
 } Frame;
@@ -98,8 +100,6 @@ static SDL_sem *render_ready;
 static SDL_sem *first_upload_sem;  /* first-frame handshake, see `end_frame` */
 static SDL_sem *window_shown_sem;
 static SDL_atomic_t stop;
-static SDL_mutex *published_lock;
-static double last_present_time;
 
 /* Lua thread only. */
 static SDL_Window *window;
@@ -359,14 +359,6 @@ void rencache_get_size(int *w, int *h) {
 }
 
 
-double rencache_get_present_time(void) {
-  SDL_LockMutex(published_lock);
-  double t = last_present_time;
-  SDL_UnlockMutex(published_lock);
-  return t;
-}
-
-
 void rencache_begin_frame(void) {
   if (recording) { return; }
 
@@ -388,10 +380,11 @@ void rencache_begin_frame(void) {
 }
 
 
-void rencache_end_frame(void) {
+void rencache_end_frame(double fps) {
   if (!recording) { return; }
   Frame *f = recording;
   recording = NULL;
+  f->period = fps > 0 ? 1 / fps : 1 / 60.0;
 
   FreeList tmp = f->frees;
   f->frees = pending_frees;
@@ -479,6 +472,24 @@ static void update_overlapping_cells(RenRect r, unsigned cmd_hash) {
       hash(&cell_hash, &part, sizeof(part));
       hash(&cells[idx], &cell_hash, sizeof(cell_hash));
     }
+  }
+}
+
+
+static void pace_frame(Frame *f) {
+  static uint64_t last_frame_end;
+  uint64_t freq = SDL_GetPerformanceFrequency();
+  uint64_t now = SDL_GetPerformanceCounter();
+  uint64_t target = last_frame_end + (uint64_t) (f->period * freq);
+
+  /* within a millisecond is vsync jitter, not an early present */
+  if (target > now + freq / 1000 && !SDL_AtomicGet(&stop)) {
+    system_sleep((target - now) / (double) freq);
+    last_frame_end = target;
+  } else {
+    /* on time, or late: count from now, so frames after a slow one don't
+    ** rush to catch up */
+    last_frame_end = now;
   }
 }
 
@@ -610,17 +621,8 @@ static void render_frame(Frame *f) {
     }
   }
 
-  if (skip_present) {
-    SDL_LockMutex(published_lock);
-    last_present_time = 0;
-    SDL_UnlockMutex(published_lock);
-  } else if (!SDL_AtomicGet(&stop)) {
-    uint64_t start = SDL_GetPerformanceCounter();
+  if (!skip_present && !SDL_AtomicGet(&stop)) {
     ren_present();
-    double elapsed = (SDL_GetPerformanceCounter() - start) / (double) SDL_GetPerformanceFrequency();
-    SDL_LockMutex(published_lock);
-    last_present_time = elapsed;
-    SDL_UnlockMutex(published_lock);
   }
 
   free_list_run(&f->frees);
@@ -629,6 +631,8 @@ static void render_frame(Frame *f) {
   unsigned *tmp = cells;
   cells = cells_prev;
   cells_prev = tmp;
+
+  pace_frame(f);
 }
 
 
@@ -665,8 +669,7 @@ void rencache_init(SDL_Window *win) {
 #endif
 
   free_slots = SDL_CreateSemaphore(FRAMES_IN_FLIGHT);
-  published_lock = SDL_CreateMutex();
-  if (!free_slots || !published_lock) {
+  if (!free_slots) {
     fprintf(stderr, "Fatal error: could not create the renderer's locks: %s\n", SDL_GetError());
     exit(EXIT_FAILURE);
   }

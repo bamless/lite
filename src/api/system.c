@@ -506,9 +506,8 @@ static int f_get_time(lua_State *L) {
 }
 
 
-static int f_sleep(lua_State *L) {
-  double n = luaL_checknumber(L, 1);
-  if (!(n > 0)) { return 0; }
+void system_sleep(double n) {
+  if (!(n > 0)) { return; }
 #if _WIN32
   /* TODO: `Sleep` only has millisecond resolution (with the 1ms timer
   ** period SDL requests). An high-resolution waitable timer would do better.
@@ -520,6 +519,11 @@ static int f_sleep(lua_State *L) {
   ts.tv_nsec = (long) ((n - ts.tv_sec) * 1e9);
   while (nanosleep(&ts, &ts) == -1 && errno == EINTR) {}
 #endif
+}
+
+
+static int f_sleep(lua_State *L) {
+  system_sleep(luaL_checknumber(L, 1));
   return 0;
 }
 

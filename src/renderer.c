@@ -59,7 +59,6 @@ static struct { int left, top, right, bottom; } clip;
 
 static SDL_Renderer *renderer;
 static SDL_Texture *texture;
-static bool has_vsync;
 static struct { RenColor *pixels; int w, h; } framebuffer;
 static uint64_t frame_count;
 
@@ -149,7 +148,7 @@ void ren_init(SDL_Window *win) {
   SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "nearest");
 
   /* Prefer a vsynced renderer. If that fails we take any renderer at all, and
-  ** the main loop falls back to pacing itself with `system.sleep`. */
+  ** the render thread paces frames with a timer, see `pace_frame`. */
   renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_PRESENTVSYNC);
   if (!renderer) { renderer = SDL_CreateRenderer(window, -1, 0); }
   if (!renderer) {
@@ -157,8 +156,6 @@ void ren_init(SDL_Window *win) {
             SDL_GetError());
     exit(EXIT_FAILURE);
   }
-  SDL_RendererInfo info;
-  has_vsync = SDL_GetRendererInfo(renderer, &info) == 0 && (info.flags & SDL_RENDERER_PRESENTVSYNC);
 
   update_framebuffer_size();
   ren_set_clip_rect( (RenRect) { 0, 0, framebuffer.w, framebuffer.h } );
@@ -175,11 +172,6 @@ void ren_quit(void) {
   texture = NULL;
   renderer = NULL;
   framebuffer.pixels = NULL;
-}
-
-
-bool ren_has_vsync(void) {
-  return has_vsync;
 }
 
 

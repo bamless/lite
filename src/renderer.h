@@ -16,7 +16,6 @@ void ren_init(SDL_Window *win);
 void ren_update_rects(RenRect *rects, int count);
 void ren_present(void);
 void ren_quit(void);
-bool ren_has_vsync(void);
 void ren_set_clip_rect(RenRect rect);
 void ren_update_size(int *x, int *y);
 

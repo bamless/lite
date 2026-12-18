@@ -46,26 +46,15 @@ static int f_get_size(lua_State *L) {
 }
 
 
-static int f_has_vsync(lua_State *L) {
-  lua_pushboolean(L, ren_has_vsync());
-  return 1;
-}
-
-
-static int f_get_present_time(lua_State *L) {
-  lua_pushnumber(L, rencache_get_present_time());
-  return 1;
-}
-
-
 static int f_begin_frame(lua_State *L) {
   rencache_begin_frame();
   return 0;
 }
 
 
+/* optional argument: the frame rate to pace frames at, 60 when missing */
 static int f_end_frame(lua_State *L) {
-  rencache_end_frame();
+  rencache_end_frame(luaL_optnumber(L, 1, 60));
   return 0;
 }
 
@@ -120,8 +109,6 @@ static const luaL_Reg lib[] = {
   { "dump_glyph_cache", f_dump_glyph_cache },
 #endif
   { "get_size",         f_get_size         },
-  { "has_vsync",        f_has_vsync        },
-  { "get_present_time", f_get_present_time },
   { "begin_frame",      f_begin_frame      },
   { "end_frame",        f_end_frame        },
   { "set_clip_rect",    f_set_clip_rect    },

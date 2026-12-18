@@ -10,5 +10,6 @@
 #define API_TYPE_NET_CLIENT "NetClient"
 
 void api_load_libs(lua_State *L);
+void system_sleep(double seconds);
 
 #endif

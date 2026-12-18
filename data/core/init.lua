@@ -556,10 +556,12 @@ function core.step()
   core.clip_rect_stack[1] = { 0, 0, width, height }
   renderer.set_clip_rect(table.unpack(core.clip_rect_stack[1]))
   core.root_view:draw()
-  renderer.end_frame()
+  renderer.end_frame(config.fps)
   return true
 end
 
+
+local threads_start = 0
 
 local run_threads = coroutine.wrap(function()
   while true do
@@ -592,7 +594,7 @@ local run_threads = coroutine.wrap(function()
       end
 
       -- stop running threads if we're about to hit the end of frame
-      if system.get_time() - core.frame_start > max_time then
+      if system.get_time() - threads_start > max_time then
         coroutine.yield()
       end
     end
@@ -618,6 +620,7 @@ function core.run()
     idled = false
 
     local did_redraw = core.step()
+    threads_start = system.get_time()
     run_threads()
 
     -- When nothing changed, block until the next event or the earliest
@@ -626,11 +629,10 @@ function core.run()
     --   and an animation (`View:move_towards`) only asks for its next frame
     --   in the next update;
     -- * a thread requested a redraw (e.g. the highlighter finished a batch).
+    --
     -- A thread that yielded without a delay keeps a `wake` in the past, as do
     -- threads skipped once `run_threads` ran out of time, so busy threads
-    -- still run every frame. `WHEN_AWAKE` threads don't count: they only run
-    -- when something else wakes the loop. `wait_event` also returns on events
-    -- that `poll_event` swallows, such as window focus changes.
+    -- still run every frame.
     if not did_redraw and not redraw_requested then
       local deadline = next_wakeup
       for _, thread in pairs(core.threads) do
@@ -651,8 +653,7 @@ function core.run()
       next_frame = core.frame_start + frame
     end
 
-    if not (did_redraw and renderer.has_vsync()
-            and renderer.get_present_time() >= frame / 2) then
+    if not did_redraw then
       system.sleep(next_frame - system.get_time())
     end
   end
