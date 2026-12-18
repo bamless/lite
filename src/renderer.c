@@ -154,7 +154,7 @@ void ren_init(SDL_Window *win) {
   if (!renderer) { renderer = SDL_CreateRenderer(window, -1, 0); }
   if (!renderer) {
     fprintf(stderr, "Fatal error: could not create a renderer: %s\n",
-      SDL_GetError());
+            SDL_GetError());
     exit(EXIT_FAILURE);
   }
   SDL_RendererInfo info;
@@ -162,11 +162,6 @@ void ren_init(SDL_Window *win) {
 
   update_framebuffer_size();
   ren_set_clip_rect( (RenRect) { 0, 0, framebuffer.w, framebuffer.h } );
-}
-
-
-bool ren_has_vsync(void) {
-  return has_vsync;
 }
 
 
@@ -180,6 +175,11 @@ void ren_quit(void) {
   texture = NULL;
   renderer = NULL;
   framebuffer.pixels = NULL;
+}
+
+
+bool ren_has_vsync(void) {
+  return has_vsync;
 }
 
 
@@ -523,7 +523,7 @@ static TextWalk text_walk(RenFont *font, const char *text, int32_t x_fx,
 }
 
 
-static inline bool text_walk_next(TextWalk *w) {
+static bool text_walk_next(TextWalk *w) {
   if (!*w->p) { return false; }
 
   unsigned codepoint;
@@ -687,7 +687,7 @@ void ren_blit_image(RenImage *image, int x, int y) {
 ** left to right. When the pool is full, the page drawn from least recently is
 ** emptied.
 **
-** a set-associative index maps (font id, glyph) to the glyph's page and
+** a set-associative index maps (font id, glyph, phase) to the glyph's page and
 ** position: a key hashes to a set of a few ways, and a full set overwrites its
 ** least recently drawn way. An overwritten glyph's pixels stay in its page,
 ** unused, until the page is emptied. Entries record their page's generation,
@@ -724,6 +724,7 @@ typedef struct {
 static AtlasPage atlas_pages[ATLAS_PAGE_COUNT];
 static int atlas_page_count;
 static GlyphEntry glyph_sets[GLYPH_SETS][GLYPH_WAYS];
+
 
 static inline unsigned glyph_hash(uint32_t font_id, int glyph, int phase) {
   uint32_t key = (font_id << 16 | (uint32_t) glyph) * GLYPH_PHASES + phase;
@@ -772,6 +773,7 @@ static bool atlas_page_alloc(AtlasPage *page, int w, int h, int *x, int *y) {
   *x = best->x;
   *y = best->y;
   best->x += w;
+
   return true;
 }
 
@@ -792,6 +794,7 @@ static int atlas_place(int w, int h, int *x, int *y) {
   bool ok = atlas_page_alloc(&atlas_pages[page], w, h, x, y);
   assert(ok && "a glyph no bigger than a page must fit in an empty page");
   (void) ok;
+
   return page;
 }
 
@@ -822,7 +825,7 @@ static const uint8_t* glyph_cache_get(RenFont *font, const GlyphMetrics *m, int 
     int page = atlas_place(m->w, m->h, &x, &y);
     uint8_t *dst = atlas_pages[page].pixels + x + y * ATLAS_PAGE_SIZE;
 
-    /* a shift can move the bitmap's left edge a pixel right of `m->xoff`:
+    /* a phase shift can move the bitmap's left edge a pixel right of `m->xoff`:
     ** rasterize past that column, and clear it */
     float shift = phase / (float) GLYPH_PHASES;
     int shifted_x0;
