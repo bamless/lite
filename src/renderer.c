@@ -9,7 +9,7 @@
 #include "renderer.h"
 
 #define MAX_CODEPOINT    0x10FFFF
-#define PLANE_COUNT      17   /* Unicode planes of 0x10000 codepoints */
+#define PLANE_COUNT      17 /* Unicode planes of 0x10000 codepoints */
 
 #define ASCII_KERN_FIRST 0x20
 #define ASCII_KERN_COUNT (0x7f - ASCII_KERN_FIRST)
@@ -30,7 +30,7 @@ typedef struct {
   int glyph;          /* font glyph index, 0 if the font lacks it */
   int16_t xoff, yoff; /* bitmap position from the pen and the line top */
   int16_t w, h;       /* bitmap size, wide enough for every phase. 0 for glyphs that draw nothing */
-  float xadvance;     /* rounded to whole pixels for monospace fonts */
+  int32_t advance;    /* in `1/REN_FX` px */
 } GlyphMetrics;
 
 typedef struct FontFile {
@@ -62,11 +62,6 @@ static SDL_Texture *texture;
 static struct { RenColor *pixels; int w, h; } framebuffer;
 static uint64_t frame_count;
 
-
-/* A glyph's advance in `1/REN_FX` px */
-static inline int32_t glyph_advance(const GlyphMetrics *m) {
-  return (int32_t) (m->xadvance * REN_FX + 0.5f);
-}
 
 static inline int ascii_kern_index(unsigned left, unsigned right) {
   unsigned l = left - ASCII_KERN_FIRST, r = right - ASCII_KERN_FIRST;
@@ -329,8 +324,10 @@ static GlyphMetrics* load_metrics(RenFont *font, int idx) {
     m->yoff = y0 + scaled_ascent;
     m->w = x1 - x0;
     m->h = y1 - y0;
-    m->xadvance = font->scale * advance;
-    if (font->monospace) { m->xadvance = roundf(m->xadvance); }
+
+    float advance_px = font->scale * advance;
+    if (font->monospace) { advance_px = roundf(advance_px); }
+    m->advance = (int32_t) (advance_px * REN_FX + 0.5f);
   }
 
   return block;
@@ -439,7 +436,7 @@ RenFont* ren_load_font(const char *filename, float size) {
   ** loading metrics depends on it */
   GlyphMetrics *tab = get_metrics(font, '\t'), *newline = get_metrics(font, '\n');
   tab->w = tab->h = newline->w = newline->h = 0;
-  font->tab_advance = glyph_advance(tab);
+  font->tab_advance = tab->advance;
 
   /* load ASCII kerning pairs in font units once */
   if (font->kerning && !font->file->ascii_kern) {
@@ -544,7 +541,7 @@ static bool text_walk_next(TextWalk *w) {
   int32_t phased = fx_round(w->pen * GLYPH_PHASES);
   w->phase = phased & (GLYPH_PHASES - 1);
   w->glyph_x = (phased >> GLYPH_PHASE_BITS) + w->m->xoff;
-  w->pen += codepoint == '\t' ? w->tab_advance : glyph_advance(w->m);
+  w->pen += codepoint == '\t' ? w->tab_advance : w->m->advance;
 
   return true;
 }
