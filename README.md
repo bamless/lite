@@ -1,15 +1,62 @@
 # lite
-![screenshot](https://user-images.githubusercontent.com/3920290/81471642-6c165880-91ea-11ea-8cd1-fae7ae8f0bc4.png)
+![screenshot](doc/screenshot.png)
 
-A lightweight text editor written in Lua
+A lightweight text editor written in Lua — fork of
+[rxi/lite](https://github.com/rxi/lite).
 
-* **[Get lite](https://github.com/rxi/lite/releases/latest)** — Download
-  for Windows and Linux
+This fork keeps lite's spirit: the editor is written in Lua on top of a small,
+simple C core. It aims to make lite a smooth daily driver: rendering that keeps
+up with high refresh rate displays, better text rendering, and a handful of
+UI features that upstream leaves to plugins.
+
 * **[Get started](doc/usage.md)** — A quick overview on how to get started
 * **[Get plugins](https://github.com/rxi/lite-plugins)** — Add additional
   functionality
-* **[Get color themes](https://github.com/rxi/lite-colors)** — Add additional colors
-  themes
+* **[Get color themes](https://github.com/rxi/lite-colors)** — Add additional
+  color themes
+
+## What's different from lite
+
+**Rendering**
+* Lua and rendering run on separate threads: Lua records a frame while the
+  previous one is drawn.
+* Vsync, with the refresh rate and display scale detected automatically.
+* Only changed regions are redrawn, and frames where nothing changed aren't
+  presented at all: an idle editor does no drawing.
+* [LuaJIT](https://luajit.org) instead of the stock Lua interpreter.
+
+**Text**
+* Glyphs are rasterized on demand into a shared glyph cache.
+* Kerning and fractional advances for proportional fonts; glyphs are placed at
+  fractional pixel positions.
+* Font collections (`.ttc`) are supported.
+
+**UI**
+* Reworked tab bar: variable width tabs, tooltips and per-pane view history.
+* Horizontal scrolling and scrollbars, improved scrollbar behaviour.
+* Right click context menus, including in the tree view.
+* Framerate independent animations.
+
+**Plugins and languages**
+* `markdownview`: a Markdown preview, with support for remote images.
+* An improved tree view.
+* Syntax highlighting for Rust and [J\*](https://github.com/bamless/jstar),
+  and capture groups in syntax patterns.
+
+**Defaults**
+* Emacs-style keybindings (see below) and 4-space indentation.
+
+## Keybindings
+The default keybindings differ from upstream lite. The most important ones:
+
+| Shortcut       | Command                       |
+|----------------|-------------------------------|
+| `ctrl+shift+p` | Command palette               |
+| `ctrl+alt+p`   | Find a file in the project    |
+| `ctrl+x`       | Close the current view        |
+| `ctrl+p/n`     | Previous / next line or item  |
+
+The full list is in [`data/core/keymap.lua`](data/core/keymap.lua).
 
 ## Overview
 lite is a lightweight text editor written mostly in Lua — it aims to provide
@@ -20,23 +67,35 @@ possible; easy to modify and extend, or to use without doing either.
 Additional functionality can be added through plugins which are available from
 the [plugins repository](https://github.com/rxi/lite-plugins); additional color
 themes can be found in the [colors repository](https://github.com/rxi/lite-colors).
+Note that upstream plugins and themes were written for rxi/lite, and some may
+need small changes to work with this fork.
+
 The editor can be customized by making changes to the
 [user module](data/user/init.lua).
 
 ## Building
-You can build the project yourself on Linux using the `build.sh` script
-or on Windows using the `build.bat` script *([MinGW](https://nuwen.net/mingw.html) is required)*.
-By default `build.sh` keeps asserts enabled; run `./build.sh release` to
-build with `NDEBUG` defined. `build.bat` always builds for release.
-Note that the project does not need to be rebuilt if you are only making changes
-to the Lua portion of the code.
+Build the project on Linux with the `build.sh` script. It needs SDL2 and
+libcurl; LuaJIT is bundled in `lib/LuaJIT` and built along with the editor.
+
+```sh
+./build.sh              # debug build, asserts enabled
+./build.sh release      # defines NDEBUG
+./build.sh portable     # don't tune for the build machine (-march=native)
+./build.sh dev          # developer tooling, e.g. `core:dump-glyph-cache`
+./build.sh windows      # cross compile for Windows with MinGW
+```
+
+Options can be combined, e.g. `./build.sh release portable`. On Linux lite
+detaches from the terminal it was started from; run `./lite --foreground` to
+keep it attached.
+
+The project does not need to be rebuilt if you are only making changes to the
+Lua portion of the code.
 
 ## Contributing
-Any additional functionality that can be added through a plugin should be done
-so as a plugin, after which a pull request to the
-[plugins repository](https://github.com/rxi/lite-plugins) can be made. In hopes
-of remaining lightweight, pull requests adding additional functionality to the
-core will likely not be merged. Bug reports and bug fixes are welcome.
+This is a personal fork, and it does add features to the core. Bug reports
+and patches are welcome. For upstream lite, see
+[rxi/lite](https://github.com/rxi/lite).
 
 ## License
 This project is free software; you can redistribute it and/or modify it under

@@ -680,6 +680,10 @@ void ren_blit_image(RenImage *image, int x, int y) {
   }
 }
 
+// -----------------------------------------------------------------------------
+// Glyph cache
+// -----------------------------------------------------------------------------
+
 /* glyph bitmaps are rasterized on first draw into a fixed pool of atlas pages
 ** shared by all fonts, and populated by the render thread.
 **
