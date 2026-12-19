@@ -103,7 +103,7 @@ end
 
 
 function Doc:get_name()
-  return self.filename or "unsaved"
+  return self.filename and common.home_encode(self.filename) or "unsaved"
 end
 
 

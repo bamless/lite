@@ -28,7 +28,8 @@ UI features that upstream leaves to plugins.
 **Text**
 * Glyphs are rasterized on demand into a shared glyph cache.
 * Kerning and fractional advances for proportional fonts; glyphs are placed at
-  fractional pixel positions.
+  fractional pixel  (most visible in **Markdown** previews, see
+  `Plugins and languages`).
 * Font collections (`.ttc`) are supported.
 
 **UI**
@@ -49,12 +50,13 @@ UI features that upstream leaves to plugins.
 ## Keybindings
 The default keybindings differ from upstream lite. The most important ones:
 
-| Shortcut       | Command                       |
-|----------------|-------------------------------|
-| `ctrl+shift+p` | Command palette               |
-| `ctrl+alt+p`   | Find a file in the project    |
-| `ctrl+x`       | Close the current view        |
-| `ctrl+p/n`     | Previous / next line or item  |
+| Shortcut       | Command                        |
+|----------------|--------------------------------|
+| `ctrl+shift+p` | Command palette                |
+| `ctrl+alt+p`   | Find a file in the project     |
+| `ctrl+shift+o` | Open a project in a new window |
+| `ctrl+x`       | Close the current view         |
+| `ctrl+p/n`     | Previous / next line or item   |
 
 The full list is in [`data/core/keymap.lua`](data/core/keymap.lua).
 
@@ -74,23 +76,54 @@ The editor can be customized by making changes to the
 [user module](data/user/init.lua).
 
 ## Building
-Build the project on Linux with the `build.sh` script. It needs SDL2 and
-libcurl; LuaJIT is bundled in `lib/LuaJIT` and built along with the editor.
+lite builds with CMake. It needs SDL2 and libcurl. LuaJIT is bundled in
+`lib/LuaJIT` and built along with the editor.
 
 ```sh
-./build.sh              # debug build, asserts enabled
-./build.sh release      # defines NDEBUG
-./build.sh portable     # don't tune for the build machine (-march=native)
-./build.sh dev          # developer tooling, e.g. `core:dump-glyph-cache`
-./build.sh windows      # cross compile for Windows with MinGW
+cmake -B build
+cmake --build build
+./build/lite
 ```
 
-Options can be combined, e.g. `./build.sh release portable`. On Linux lite
-detaches from the terminal it was started from; run `./lite --foreground` to
-keep it attached.
+The build type picks the optimization level:
 
-The project does not need to be rebuilt if you are only making changes to the
-Lua portion of the code.
+- `RelWithDebInfo` (default): `-O3`, asserts enabled
+- `Release`: `-O3`, defines `NDEBUG`, no debug info
+- `Debug`: `-O0`, for stepping through with a debugger
+
+Options, set with `-D<option>=ON|OFF`:
+
+- `LITE_NATIVE` (ON): tune for the build machine (`-march=native`). Turn it
+  off for builds meant to run on other machines.
+- `LITE_DEV` (OFF): developer tooling, e.g. `core:dump-glyph-cache`.
+
+For example, `cmake -B build -DCMAKE_BUILD_TYPE=Release -DLITE_NATIVE=OFF`.
+`compile_commands.json` is generated in the build directory and linked into
+the project root.
+
+`build/lite` reads `data/` straight from the source tree, so its user module
+and plugins are the ones in `data/`. To install lite with a desktop entry and
+icon, run:
+
+```sh
+cmake --install build --prefix ~/.local   # or --prefix /usr/local, as root
+```
+
+An installed lite keeps its user module and plugins in `~/.config/lite`
+instead; see [usage](doc/usage.md#user-module).
+
+To cross compile for Windows with MinGW, pass the toolchain file:
+
+```sh
+cmake -B build-windows -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64.cmake
+cmake --build build-windows
+```
+
+`./build_release.sh` builds portable Linux and Windows release binaries and
+packages them with their DLLs into `lite.zip`.
+
+On Linux lite detaches from the terminal it was started from. Run with
+`lite --foreground` to keep it attached.
 
 ## Contributing
 This is a personal fork, and it does add features to the core. Bug reports

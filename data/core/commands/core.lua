@@ -7,6 +7,23 @@ local LogView = require "core.logview"
 
 local fullscreen = false
 
+
+local function dir_suggest(text)
+  local res = {}
+  for _, path in ipairs(common.path_suggest(text)) do
+    if path:sub(-1) == PATHSEP then table.insert(res, path) end
+  end
+  return res
+end
+
+
+local function shell_quote(str)
+  if PLATFORM == "Windows" then
+    return '"' .. str .. '"'
+  end
+  return "'" .. str:gsub("'", "'\\''") .. "'"
+end
+
 command.add(nil, {
   ["core:quit"] = function()
     core.quit()
@@ -73,9 +90,28 @@ command.add(nil, {
     core.root_view:open_doc(core.open_doc())
   end,
 
+  ["core:open-project"] = function()
+    core.command_view:enter("Open Project In New Window", function(text)
+      text = common.home_expand(text)
+      local info = system.get_file_info(text)
+      if not info or info.type ~= "dir" then
+        core.error("Not a directory: %s", text)
+        return
+      end
+      -- the new instance detaches itself on POSIX, so no process is left to reap
+      system.exec(shell_quote(EXEFILE) .. " " .. shell_quote(system.absolute_path(text)))
+    end, dir_suggest)
+  end,
+
+  ["core:change-project-folder"] = function()
+    core.command_view:enter("Change Project Folder", function(text)
+      core.change_project_dir(text == "" and "." or common.home_expand(text))
+    end, dir_suggest)
+  end,
+
   ["core:open-file"] = function()
     core.command_view:enter("Open File", function(text)
-      core.root_view:open_doc(core.open_doc(text))
+      core.root_view:open_doc(core.open_doc(common.home_expand(text)))
     end, common.path_suggest)
   end,
 
@@ -85,7 +121,17 @@ command.add(nil, {
   end,
 
   ["core:open-user-module"] = function()
-    core.root_view:open_doc(core.open_doc(EXEDIR .. "/data/user/init.lua"))
+    local filename = USERDIR .. "/user/init.lua"
+    -- an installed lite starts from the shipped (read-only) default
+    if not system.get_file_info(filename) then
+      system.mkdir(USERDIR .. "/user")
+      local src = assert(io.open(DATADIR .. "/user/init.lua", "rb"))
+      local dst = assert(io.open(filename, "wb"))
+      dst:write(src:read("*a"))
+      src:close()
+      dst:close()
+    end
+    core.root_view:open_doc(core.open_doc(filename))
   end,
 
   ["core:open-project-module"] = function()
@@ -108,12 +154,12 @@ if renderer.dump_glyph_cache then
       local dir = system.absolute_path(".") .. os.date("/glyph-cache-%Y%m%d-%H%M%S")
       local ok, err = system.mkdir(dir)
       if not ok then
-        core.error("Cannot create %s: %s", dir, err)
+        core.error("Cannot create %s: %s", common.home_encode(dir), err)
         return
       end
       renderer.dump_glyph_cache(dir)
       core.request_redraw() -- the dump rides on the next frame
-      core.log("Dumping the glyph cache to %s", dir)
+      core.log("Dumping the glyph cache to %s", common.home_encode(dir))
     end,
   })
 end

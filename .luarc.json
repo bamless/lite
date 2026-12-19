@@ -11,6 +11,7 @@
   },
   "workspace": {
     "ignoreDir": [
+      "build",
       "lib",
       "doc"
     ],
@@ -19,10 +20,14 @@
   "diagnostics": {
     "globals": [
       "ARGS",
+      "DATADIR",
       "EXEDIR",
       "EXEFILE",
+      "LITE_DATADIR",
       "PATHSEP",
       "PLATFORM",
+      "PORTABLE",
+      "USERDIR",
       "VERSION",
       "markdown",
       "renderer",

@@ -14,7 +14,7 @@ end
 local function reload_doc(doc)
   local fp, err = io.open(doc.filename, "r")
   if not fp then
-    core.error("Could not reload doc '" .. doc.filename .. "': " .. err)
+    core.error("Could not reload doc '" .. doc:get_name() .. "': " .. err)
     return
   end
 
@@ -28,7 +28,7 @@ local function reload_doc(doc)
 
   update_time(doc)
   doc:clean()
-  core.log_quiet("Auto-reloaded doc \"%s\"", doc.filename)
+  core.log_quiet("Auto-reloaded doc \"%s\"", doc:get_name())
 end
 
 

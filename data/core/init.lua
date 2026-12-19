@@ -101,7 +101,10 @@ local function project_scan_thread()
     -- different
     rescan_requested = false
     local t = get_files(".")
-    if diff_files(core.project_files, t) then
+
+    -- a rescan requested mid-scan (e.g. the project dir changed) makes this
+    -- result stale, so drop it and start over
+    if not rescan_requested and diff_files(core.project_files, t) then
       core.project_files = t
       core.request_redraw()
     end
@@ -122,6 +125,32 @@ function core.rescan_project()
 end
 
 
+function core.change_project_dir(path)
+  local info = system.get_file_info(path)
+  if not info or info.type ~= "dir" then
+    core.error("Not a directory: %s", path)
+    return false
+  end
+
+  for _, doc in ipairs(core.docs) do
+    if doc.filename then
+      doc.filename = system.absolute_path(doc.filename)
+    end
+  end
+
+  system.chdir(path)
+  core.project_files = {}
+  core.rescan_project()
+  core.log("Changed project directory to %s",
+    common.home_encode(system.absolute_path(".")))
+
+  if not core.load_project_module() then
+    command.perform("core:open-log")
+  end
+  return true
+end
+
+
 function core.init()
   command = require "core.command"
   keymap = require "core.keymap"
@@ -130,7 +159,7 @@ function core.init()
   CommandView = require "core.commandview"
   Doc = require "core.doc"
 
-  local project_dir = EXEDIR
+  local project_dir = PORTABLE and EXEDIR or "."
   local files = {}
   for i = 2, #ARGS do
     local info = system.get_file_info(ARGS[i]) or {}
@@ -177,21 +206,23 @@ function core.init()
 end
 
 
+local state_dir = PORTABLE and EXEDIR or USERDIR
 local temp_uid = (system.get_time() * 1000) % 0xffffffff
 local temp_file_prefix = string.format(".lite_temp_%08x", temp_uid)
 local temp_file_counter = 0
 
 local function delete_temp_files()
-  for _, filename in ipairs(system.list_dir(EXEDIR)) do
+  for _, filename in ipairs(system.list_dir(state_dir)) do
     if filename:find(temp_file_prefix, 1, true) == 1 then
-      os.remove(EXEDIR .. PATHSEP .. filename)
+      os.remove(state_dir .. PATHSEP .. filename)
     end
   end
 end
 
+
 function core.temp_filename(ext)
   temp_file_counter = temp_file_counter + 1
-  return EXEDIR .. PATHSEP .. temp_file_prefix
+  return state_dir .. PATHSEP .. temp_file_prefix
       .. string.format("%06x", temp_file_counter) .. (ext or "")
 end
 
@@ -224,10 +255,19 @@ end
 
 
 function core.load_plugins()
+  local modnames, seen = {}, {}
+  for _, dir in ipairs({ DATADIR, USERDIR }) do
+    for _, filename in ipairs(system.list_dir(dir .. "/plugins") or {}) do
+      local modname = "plugins." .. filename:gsub(".lua$", "")
+      if not seen[modname] then
+        seen[modname] = true
+        table.insert(modnames, modname)
+      end
+    end
+  end
+
   local no_errors = true
-  local files = system.list_dir(EXEDIR .. "/data/plugins")
-  for _, filename in ipairs(files) do
-    local modname = "plugins." .. filename:gsub(".lua$", "")
+  for _, modname in ipairs(modnames) do
     local ok = core.try(require, modname)
     if ok then
       core.log_quiet("Loaded plugin %q", modname)
@@ -377,7 +417,8 @@ function core.open_doc(filename)
   -- no existing doc for filename; create new
   local doc = Doc(filename)
   table.insert(core.docs, doc)
-  core.log_quiet(filename and "Opened doc \"%s\"" or "Opened new doc", filename)
+  core.log_quiet(filename and "Opened doc \"%s\"" or "Opened new doc",
+    filename and common.home_encode(filename))
   return doc
 end
 
@@ -662,7 +703,7 @@ end
 
 function core.on_error(err)
   -- write error to file
-  local fp, ferr = io.open(EXEDIR .. "/error.txt", "wb")
+  local fp, ferr = io.open(state_dir .. "/error.txt", "wb")
   assert(fp, "Could not open error log file: " .. ferr)
   fp:write("Error: " .. tostring(err) .. "\n")
   fp:write(debug.traceback(nil, 4))

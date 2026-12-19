@@ -545,6 +545,17 @@ local view = TreeView()
 local node = core.root_view:get_active_node()
 node:split("left", view, true)
 
+local change_project_dir = core.change_project_dir
+function core.change_project_dir(...)
+  local ok = change_project_dir(...)
+  if ok then
+    view.cache = {}
+    view.hovered_item = nil
+    view.scroll.to.y = 0
+  end
+  return ok
+end
+
 -- register commands and keymap
 command.add(nil, {
   ["treeview:toggle"] = function()

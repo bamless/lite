@@ -18,10 +18,10 @@ config.markdownview_width_ratio = config.markdownview_width_ratio or 0.70
 config.markdownview_min_chars = config.markdownview_min_chars or 80
 
 local font_files = {
-  regular = EXEDIR .. "/data/fonts/font.ttf",
-  bold = EXEDIR .. "/data/fonts/font_bold.ttf",
-  italic = EXEDIR .. "/data/fonts/font_italic.ttf",
-  bold_italic = EXEDIR .. "/data/fonts/font_bold_italic.ttf",
+  regular = DATADIR .. "/fonts/font.ttf",
+  bold = DATADIR .. "/fonts/font_bold.ttf",
+  italic = DATADIR .. "/fonts/font_italic.ttf",
+  bold_italic = DATADIR .. "/fonts/font_bold_italic.ttf",
 }
 
 local md_fonts = {
@@ -1242,14 +1242,14 @@ function MarkdownView:save_image(entry, filename)
     core.error("Can't save image: %s", write_err)
     return
   end
-  core.log("Saved image to \"%s\"", filename)
+  core.log("Saved image to \"%s\"", common.home_encode(filename))
 end
 
 function MarkdownView:prompt_save_image(item)
   local entry = item.span.loaded
   core.command_view:set_text(image_file_name(item.span.image))
   core.command_view:enter("Save Image As", function(filename)
-    self:save_image(entry, filename)
+    self:save_image(entry, common.home_expand(filename))
   end, common.path_suggest)
 end
 

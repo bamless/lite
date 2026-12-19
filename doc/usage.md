@@ -10,14 +10,22 @@ possible; easy to modify and extend, or to use without doing either.
 
 ## Getting Started
 When lite is started it's typically opened with a *project directory* — this
-is the directory where your project's code and other data resides. The project
-directory is set once when lite is started and, for the duration of the
-session, cannot be changed.
+is the directory where your project's code and other data resides.
 
 To open lite with a specific project directory the directory name can be passed
 as a command-line argument *(`.` can be passed to use the current directory)* or
 the directory can be dragged onto either the lite executable or a running
-instance of lite.
+instance of lite, which opens it in a new window.
+
+From inside lite, `core:open-project` opens a directory as a project in a new
+window, and `core:change-project-folder` switches the current window to another
+directory. Changing folder keeps open files open and loads the new directory's
+project module, if it has one; anything the previous project module changed
+stays in effect until lite is restarted.
+
+Prompts that ask for a path (opening a file or project, save as, rename)
+accept `~` for your home directory, and lite shows paths under your home
+directory as `~/...`.
 
 The main way of opening files in lite is through the `core:find-file` command
 — this provides a fuzzy finder over all of the project's files and can be
@@ -45,6 +53,13 @@ have been loaded.
 The user module can be modified by running the `core:open-user-module` command
 or otherwise directly opening the `data/user/init.lua` file.
 
+When lite is installed (e.g. with `cmake --install`) rather than run from a
+directory that contains `data/`, its data directory is read-only. Your user
+module then lives in `~/.config/lite/user/init.lua` (or under
+`$XDG_CONFIG_HOME`). `core:open-user-module` creates it from the default the
+first time. `~/.config/lite` mirrors the layout of `data/`: color themes go in
+`~/.config/lite/user/colors` and plugins in `~/.config/lite/plugins`.
+
 ### Scale
 lite sizes its fonts and UI from the display's scale, or from the `LITE_SCALE`
 environment variable when it is set. To make everything larger or smaller than
@@ -63,7 +78,8 @@ things like adding custom commands for project-specific build systems, or
 loading project-specific plugins.
 
 The project module is loaded by lite when the application starts, after both the
-plugins and user module have been loaded.
+plugins and user module have been loaded, and again whenever
+`core:change-project-folder` switches to another project.
 
 The project module can be edited by running the `core:open-project-module`
 command — if the module does not exist for the current project when the
@@ -131,7 +147,8 @@ Plugins in lite are normal lua modules and are treated as such — no
 complicated plugin manager is provided, and, once a plugin is loaded, it is never
 expected be to have to unload itself.
 
-To install a plugin simply drop it in the `data/plugins` directory — installed
+To install a plugin simply drop it in the `data/plugins` directory (or
+`~/.config/lite/plugins` for an installed lite) — installed
 plugins will be automatically loaded when lite starts. To uninstall a plugin the
 plugin file can be deleted — any plugin (including those included with lite's
 default installation) can be deleted to remove its functionality.

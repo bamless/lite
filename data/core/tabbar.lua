@@ -320,7 +320,8 @@ function TabBar:draw()
   self.tooltip:set_target(tooltip_tab)
   local view = tooltip_tab and self.node.views[tooltip_tab]
   if view then
-    local text = view.doc and view.doc.filename or view:get_name()
+    local text = view.doc and view.doc.filename
+      and common.home_encode(view.doc.filename) or view:get_name()
     self.tooltip:draw(text, self:get_tab_rect(tooltip_tab), self.position.y + self.size.y)
   end
 end

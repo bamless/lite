@@ -87,8 +87,41 @@ function common.fuzzy_match(haystack, needle)
 end
 
 
+local function home_dir()
+  local home = os.getenv(PLATFORM == "Windows" and "USERPROFILE" or "HOME")
+  -- an empty or root home would make every path "home relative"
+  if home and home ~= "" and home ~= "/" then
+    return (home:gsub("[/\\]$", ""))
+  end
+end
+
+
+function common.home_expand(path)
+  local home = home_dir()
+  if home and (path == "~" or path:find("^~[/\\]")) then
+    return home .. path:sub(2)
+  end
+  return path
+end
+
+
+function common.home_encode(path)
+  local home = home_dir()
+  if home and path:sub(1, #home) == home then
+    local rest = path:sub(#home + 1)
+    if rest == "" or rest:find("^[/\\]") then
+      return "~" .. rest
+    end
+  end
+  return path
+end
+
+
 function common.path_suggest(text)
-  local path, name = text:match("^(.-)([^/\\]*)$")
+  -- suggest from the expanded path, but keep `~` in what the user sees
+  local typed = text
+  text = common.home_expand(text)
+  local path, _ = text:match("^(.-)([^/\\]*)$")
   local files = system.list_dir(path == "" and "." or path) or {}
   local res = {}
   for _, file in ipairs(files) do
@@ -99,7 +132,12 @@ function common.path_suggest(text)
         file = file .. PATHSEP
       end
       if file:lower():find(text:lower(), nil, true) == 1 then
-        table.insert(res, file)
+        if text ~= typed then
+          file = common.home_encode(file)
+          if file:sub(1, 1) == "~" then table.insert(res, file) end
+        else
+          table.insert(res, file)
+        end
       end
     end
   end

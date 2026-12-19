@@ -52,6 +52,11 @@ static void detatch_process() {
 #endif
 
 
+#ifndef LITE_DATADIR
+  #define LITE_DATADIR "../share/lite"
+#endif
+
+
 SDL_Window *window;
 
 
@@ -75,7 +80,7 @@ static void get_exe_filename(char *buf, int sz) {
 
 static void init_window_icon(void) {
 #ifndef _WIN32
-  #include "../icon.inl"
+  #include "../res/icon.inl"
   (void) icon_rgba_len; /* unused */
   SDL_Surface *surf = SDL_CreateRGBSurfaceFrom(
     icon_rgba, 64, 64,
@@ -152,14 +157,34 @@ int main(int argc, char **argv) {
   lua_pushstring(L, exename);
   lua_setglobal(L, "EXEFILE");
 
+  /* Where the installed data lives, relative to the executable. Only used
+   * when there is no `data` directory next to the executable. */
+  lua_pushstring(L, LITE_DATADIR);
+  lua_setglobal(L, "LITE_DATADIR");
 
   (void) luaL_dostring(L,
     "local core\n"
     "xpcall(function()\n"
     "  PATHSEP = package.config:sub(1, 1)\n"
     "  EXEDIR = EXEFILE:match(\"^(.+)[/\\\\].*$\")\n"
-    "  package.path = EXEDIR .. '/data/?.lua;' .. package.path\n"
-    "  package.path = EXEDIR .. '/data/?/init.lua;' .. package.path\n"
+    "  PORTABLE = system.get_file_info(EXEDIR .. '/data/core') ~= nil\n"
+    "  if PORTABLE then\n"
+    "    DATADIR = EXEDIR .. '/data'\n"
+    "    USERDIR = DATADIR\n"
+    "  else\n"
+    "    DATADIR = EXEDIR .. '/' .. LITE_DATADIR\n"
+    "    local config_home = os.getenv('XDG_CONFIG_HOME')\n"
+    "    if not config_home or config_home == '' then\n"
+    "      config_home = (os.getenv('HOME') or '.') .. '/.config'\n"
+    "    end\n"
+    "    system.mkdir(config_home)\n"
+    "    USERDIR = config_home .. '/lite'\n"
+    "    system.mkdir(USERDIR)\n"
+    "  end\n"
+    "  package.path = DATADIR .. '/?.lua;' .. DATADIR .. '/?/init.lua;' .. package.path\n"
+    "  if USERDIR ~= DATADIR then\n"
+    "    package.path = USERDIR .. '/?.lua;' .. USERDIR .. '/?/init.lua;' .. package.path\n"
+    "  end\n"
     "  core = require('core')\n"
     "  core.init()\n"
     "  core.run()\n"

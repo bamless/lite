@@ -1,12 +1,25 @@
 #!/bin/bash
 set -euo pipefail
 
+root=$(cd "$(dirname "$0")" && pwd)
 cross="x86_64-w64-mingw32-"
-sdl_dir="lib/win32/SDL2-2.0.10/x86_64-w64-mingw32"
+sdl_dir="$root/lib/win32/SDL2-2.0.10/x86_64-w64-mingw32"
+stage="$root/build/release"
 
-./build.sh release windows portable
-./build.sh release portable
-rm -f lite.zip
+# Release builds are meant to be shipped: never tune for the build host
+cmake -S "$root" -B "$root/build/release-linux" \
+  -DCMAKE_BUILD_TYPE=Release -DLITE_NATIVE=OFF
+cmake --build "$root/build/release-linux"
+cmake -S "$root" -B "$root/build/release-windows" \
+  -DCMAKE_TOOLCHAIN_FILE="$root/cmake/mingw-w64.cmake" -DCMAKE_BUILD_TYPE=Release
+cmake --build "$root/build/release-windows"
+
+# Both binaries use the portable layout: `data` sits next to them in the zip
+rm -rf "$stage" "$root/lite.zip"
+mkdir -p "$stage"
+cp "$root/build/release-linux/lite" "$root/build/release-windows/lite.exe" "$stage"
+ln -s "$root/data" "$stage/data"
+cd "$stage"
 
 # -----------------------------------------------------------------------------
 # Windows DLLs
@@ -66,5 +79,4 @@ echo "assumed to ship with Windows: ${from_windows[*]}"
 
 strip lite
 "${cross}strip" lite.exe "${bundled[@]}"
-zip -r lite.zip lite lite.exe "${bundled[@]}" data
-rm -f "${bundled[@]}"
+zip -r "$root/lite.zip" lite lite.exe "${bundled[@]}" data

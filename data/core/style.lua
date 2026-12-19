@@ -11,10 +11,10 @@ local style = {}
 
 -- path and unscaled size per font
 style.fonts = {
-  font      = { EXEDIR .. "/data/fonts/font.ttf",      14 },
-  big_font  = { EXEDIR .. "/data/fonts/font.ttf",      34 },
-  icon_font = { EXEDIR .. "/data/fonts/icons.ttf",     14 },
-  code_font = { EXEDIR .. "/data/fonts/monospace.ttf", 13.5 },
+  font      = { DATADIR .. "/fonts/font.ttf",      14 },
+  big_font  = { DATADIR .. "/fonts/font.ttf",      34 },
+  icon_font = { DATADIR .. "/fonts/icons.ttf",     14 },
+  code_font = { DATADIR .. "/fonts/monospace.ttf", 13.5 },
 }
 
 -- multiples of the ui font's height

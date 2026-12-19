@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.bamless.lite</id>
+  <name>lite</name>
+  <summary>A lightweight text editor written in Lua</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <url type="homepage">https://github.com/bamless/lite</url>
+  <developer id="io.github.bamless">
+    <name>Fabrizio Pietrucci</name>
+  </developer>
+  <description>
+    <p>
+      lite is a lightweight text editor written mostly in Lua. It aims to
+      provide something practical, pretty, small and fast, implemented as
+      simply as possible; easy to modify and extend, or to use without doing
+      either.
+    </p>
+  </description>
+  <launchable type="desktop-id">io.github.bamless.lite.desktop</launchable>
+  <provides>
+    <binary>lite</binary>
+  </provides>
+  <content_rating type="oars-1.1"/>
+</component>

@@ -69,7 +69,7 @@ end
 
 local function save(filename)
   doc():save(filename)
-  core.log("Saved \"%s\"", doc().filename)
+  core.log("Saved \"%s\"", doc():get_name())
 end
 
 
@@ -301,10 +301,10 @@ local commands = {
 
   ["doc:save-as"] = function()
     if doc().filename then
-      core.command_view:set_text(doc().filename)
+      core.command_view:set_text(common.home_encode(doc().filename))
     end
     core.command_view:enter("Save As", function(filename)
-      save(filename)
+      save(common.home_expand(filename))
     end, common.path_suggest)
   end,
 
@@ -322,10 +322,12 @@ local commands = {
       core.error("Cannot rename unsaved doc")
       return
     end
-    core.command_view:set_text(old_filename)
+    core.command_view:set_text(common.home_encode(old_filename))
     core.command_view:enter("Rename", function(filename)
+      filename = common.home_expand(filename)
       doc():save(filename)
-      core.log("Renamed \"%s\" to \"%s\"", old_filename, filename)
+      core.log("Renamed \"%s\" to \"%s\"",
+        common.home_encode(old_filename), common.home_encode(filename))
       if filename ~= old_filename then
         os.remove(old_filename)
       end
