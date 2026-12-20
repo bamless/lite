@@ -107,6 +107,10 @@ command.add(nil, {
     core.command_view:enter("Change Project Folder", function(text)
       core.change_project_dir(text == "" and "." or common.home_expand(text))
     end, dir_suggest)
+    -- pre-populate with current project directory (CWD)
+    local dir = common.home_encode(system.absolute_path("."))
+    if dir:sub(-1) ~= PATHSEP then dir = dir .. PATHSEP end
+    core.command_view:set_text(dir)
   end,
 
   ["core:open-file"] = function()

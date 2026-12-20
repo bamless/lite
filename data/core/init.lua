@@ -170,6 +170,11 @@ function core.init()
     end
   end
 
+  -- if opening with a file, set the project to its parent directory
+  if #ARGS == 2 and #files == 1 then
+    project_dir = files[1]:match("^(.*[/\\])") or project_dir
+  end
+
   system.chdir(project_dir)
 
   core.frame_start = 0
