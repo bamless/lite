@@ -716,7 +716,7 @@ typedef struct {
 
 static AtlasPage atlas_pages[ATLAS_PAGE_COUNT];
 static int atlas_page_count;
-static GlyphEntry glyph_sets[GLYPH_SETS][GLYPH_WAYS];
+static GlyphEntry glyph_cache[GLYPH_SETS][GLYPH_WAYS];
 
 
 static inline unsigned glyph_hash(uint32_t font_id, int glyph, int phase) {
@@ -802,7 +802,7 @@ static const uint8_t* glyph_cache_get(RenFont *font, const GlyphMetrics *m, int 
     return NULL;
   }
 
-  GlyphEntry *set = glyph_sets[glyph_hash(font->id, m->glyph, phase)];
+  GlyphEntry *set = glyph_cache[glyph_hash(font->id, m->glyph, phase)];
   GlyphEntry *entry = NULL;
   for (int i = 0; i < GLYPH_WAYS; i++) {
     GlyphEntry *e = &set[i];
@@ -851,7 +851,7 @@ static void glyph_cache_free(void) {
     free(atlas_pages[i].pixels);
   }
   memset(atlas_pages, 0, sizeof(atlas_pages));
-  memset(glyph_sets, 0, sizeof(glyph_sets));
+  memset(glyph_cache, 0, sizeof(glyph_cache));
   atlas_page_count = 0;
 }
 
@@ -887,7 +887,7 @@ void ren_dump_glyph_cache(const char *dir) {
     int entries = 0;
     for (int s = 0; s < GLYPH_SETS; s++) {
       for (int w = 0; w < GLYPH_WAYS; w++) {
-        if (glyph_entry_valid(&glyph_sets[s][w]) && glyph_sets[s][w].page == p) { entries++; }
+        if (glyph_entry_valid(&glyph_cache[s][w]) && glyph_cache[s][w].page == p) { entries++; }
       }
     }
     fprintf(info, "page %d generation %u last_used %llu bottom %d shelves %d entries %d\n",
