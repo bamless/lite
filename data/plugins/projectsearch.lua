@@ -22,43 +22,54 @@ function ResultsView:get_name()
 end
 
 
-local function find_all_matches_in_file(t, filename, fn)
+local function find_all_matches_in_file(t, filename, fn, step)
   local fp = io.open(filename)
-  if not fp then return t end
+  if not fp then return end
   local n = 1
   for line in fp:lines() do
     local s = fn(line)
     if s then
       table.insert(t, { file = filename, text = line, line = n, col = s })
-      core.request_redraw()
     end
-    if n % 100 == 0 then coroutine.yield() end
     n = n + 1
-    core.request_redraw()
+    if not step() then break end
   end
   fp:close()
 end
 
 
 function ResultsView:begin_search(text, fn)
+  local results = {}
   self.search_args = { text, fn }
-  self.results = {}
-  self.last_file_idx = 1
+  self.results = results
+  self.project = core.project
+  self.searched_files = 0
   self.query = text
   self.searching = true
   self.selected_idx = 0
 
   core.add_thread(function()
-    for i, file in ipairs(core.project_files) do
-      if file.type == "file" then
-        find_all_matches_in_file(self.results, file.filename, fn)
-      end
-      self.last_file_idx = i
+    local slice = core.time_slice()
+
+    -- returns false once nobody is interested in the results anymore
+    local function step()
+      slice()
+      return self.results == results and not self.project.closed
     end
+
+    for filename in self.project:each_file() do
+      if not core.root_view.root_node:get_node_for_view(self) then return end
+      find_all_matches_in_file(results, filename, fn, step)
+      if not step() then break end
+      self.searched_files = self.searched_files + 1
+      core.request_redraw()
+    end
+
+    if self.results ~= results then return end
     self.searching = false
     self.brightness = 100
     core.request_redraw()
-  end, self.results)
+  end, results)
 
   self.scroll.to.y = 0
 end
@@ -167,12 +178,16 @@ function ResultsView:draw()
   -- status
   local ox, oy = self:get_content_offset()
   local x, y = ox + style.padding.x, oy + style.padding.y
-  local per = self.last_file_idx / #core.project_files
+  local total = self.project.file_count
+  local per = common.clamp(self.searched_files / math.max(total, 1), 0, 1)
   local text
-  if self.searching then
+  if self.searching and self.project.indexing then
+    text = string.format("Searching (%d of %d files found so far, %d matches) for %q...",
+      self.searched_files, total, #self.results, self.query)
+    per = 0
+  elseif self.searching then
     text = string.format("Searching %d%% (%d of %d files, %d matches) for %q...",
-      per * 100, self.last_file_idx, #core.project_files,
-      #self.results, self.query)
+      per * 100, self.searched_files, total, #self.results, self.query)
   else
     text = string.format("Found %d matches for %q",
       #self.results, self.query)

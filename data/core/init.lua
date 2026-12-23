@@ -9,8 +9,12 @@ local StatusView
 local CommandView
 local Doc
 
+local dirwatch
+local Project
+
 local core = {}
 local redraw_requested = true
+local end_frame_time = 0
 local next_wakeup = math.huge
 local detected_fps = config.fps
 local scale_override = tonumber(os.getenv("LITE_SCALE"))
@@ -47,84 +51,6 @@ end
 update_scale()
 
 
-local rescan_requested = false
-
-local function project_scan_thread()
-  local function diff_files(a, b)
-    if #a ~= #b then return true end
-    for i, v in ipairs(a) do
-      if b[i].filename ~= v.filename
-      or b[i].modified ~= v.modified then
-        return true
-      end
-    end
-  end
-
-  local function compare_file(a, b)
-    return a.filename < b.filename
-  end
-
-  local function get_files(path, t)
-    coroutine.yield()
-    t = t or {}
-    local size_limit = config.file_size_limit * 10e5
-    local all = system.list_dir(path) or {}
-    local dirs, files = {}, {}
-
-    for _, file in ipairs(all) do
-      if not common.match_pattern(file, config.ignore_files) then
-        local file = (path ~= "." and path .. PATHSEP or "") .. file
-        local info = system.get_file_info(file)
-        if info and info.size < size_limit then
-          info.filename = file
-          table.insert(info.type == "dir" and dirs or files, info)
-        end
-      end
-    end
-
-    table.sort(dirs, compare_file)
-    for _, f in ipairs(dirs) do
-      table.insert(t, f)
-      get_files(f.filename, t)
-    end
-
-    table.sort(files, compare_file)
-    for _, f in ipairs(files) do
-      table.insert(t, f)
-    end
-
-    return t
-  end
-
-  while true do
-    -- get project files and replace previous table if the new table is
-    -- different
-    rescan_requested = false
-    local t = get_files(".")
-
-    -- a rescan requested mid-scan (e.g. the project dir changed) makes this
-    -- result stale, so drop it and start over
-    if not rescan_requested and diff_files(core.project_files, t) then
-      core.project_files = t
-      core.request_redraw()
-    end
-
-    -- wait for next scan, unless someone asked for one during this scan
-    if not rescan_requested then
-      coroutine.yield(config.project_scan_rate)
-    end
-  end
-end
-
-
-function core.rescan_project()
-  rescan_requested = true
-  local thread = core.threads["project_scan"]
-  if thread then thread.wake = 0 end
-  core.request_redraw()
-end
-
-
 function core.change_project_dir(path)
   local info = system.get_file_info(path)
   if not info or info.type ~= "dir" then
@@ -138,9 +64,9 @@ function core.change_project_dir(path)
     end
   end
 
+  core.project:close()
   system.chdir(path)
-  core.project_files = {}
-  core.rescan_project()
+  core.project = Project(system.absolute_path("."))
   core.log("Changed project directory to %s",
     common.home_encode(system.absolute_path(".")))
 
@@ -183,7 +109,9 @@ function core.init()
   core.log_items = {}
   core.docs = {}
   core.threads = setmetatable({}, { __mode = "k" })
-  core.project_files = {}
+  dirwatch = require "core.dirwatch"
+  Project = require "core.project"
+  core.project = Project(system.absolute_path("."))
 
   core.root_view = RootView()
   core.command_view = CommandView()
@@ -192,7 +120,6 @@ function core.init()
   core.root_view.root_node:split("down", core.command_view, true)
   core.root_view.root_node.b:split("down", core.status_view, true)
 
-  core.add_thread(project_scan_thread, "project_scan")
   command.add_defaults()
   local got_plugin_error = not core.load_plugins()
   local got_user_error = not core.try(require, "user")
@@ -373,6 +300,25 @@ function core.wake_thread(key)
 end
 
 
+-- How long a thread with a lot to do should run before it yields.
+function core.slice_length()
+  return 0.1 / config.fps
+end
+
+
+-- Returns a function for threads to call between small steps of a long job. It
+-- yields once the thread has run for long enough.
+function core.time_slice()
+  local start = system.get_time()
+  return function()
+    if system.get_time() - start > core.slice_length() then
+      coroutine.yield()
+      start = system.get_time()
+    end
+  end
+end
+
+
 -- Views call this from `update()` to be updated again at `time` (as returned
 -- by `system.get_time()`) even if no event arrives, e.g. for the next caret
 -- blink. `core.step` clears the request, so views ask again on every update.
@@ -546,6 +492,9 @@ function core.step()
         core.error("Net event for client %d, but core.net is not loaded", a)
       end
       goto continue
+    elseif type == "fschange" then
+      core.try(dirwatch.on_event)
+      goto continue
     end
 
     if type == "mousemoved" then
@@ -602,16 +551,17 @@ function core.step()
   core.clip_rect_stack[1] = { 0, 0, width, height }
   renderer.set_clip_rect(table.unpack(core.clip_rect_stack[1]))
   core.root_view:draw()
+  local start = system.get_time()
   renderer.end_frame(config.fps)
+  end_frame_time = system.get_time() - start
   return true
 end
 
 
-local threads_start = 0
+local threads_deadline = 0
 
 local run_threads = coroutine.wrap(function()
   while true do
-    local max_time = 1 / config.fps - 0.004
     local ran_any_threads = false
 
     for k, thread in pairs(core.threads) do
@@ -640,7 +590,7 @@ local run_threads = coroutine.wrap(function()
       end
 
       -- stop running threads if we're about to hit the end of frame
-      if system.get_time() - threads_start > max_time then
+      if system.get_time() > threads_deadline then
         coroutine.yield()
       end
     end
@@ -665,20 +615,23 @@ function core.run()
     core.frame_start = now
     idled = false
 
+    end_frame_time = 0
     local did_redraw = core.step()
-    threads_start = system.get_time()
+
+    -- Leave room for threads to overrun, but let them progress even when
+    -- drawing takes up the whole frame. `end_frame` mostly waits for the
+    -- renderer, which is time that threads can use instead.
+    local step_end = system.get_time()
+    local step_time = step_end - core.frame_start - end_frame_time
+    threads_deadline = step_end + math.max(0.7 / config.fps - step_time, 0.002)
     run_threads()
 
     -- When nothing changed, block until the next event or the earliest
     -- deadline instead of running every frame. We must not wait if:
-    -- * this pass drew: `core.step` clears the redraw request before drawing,
-    --   and an animation (`View:move_towards`) only asks for its next frame
-    --   in the next update;
-    -- * a thread requested a redraw (e.g. the highlighter finished a batch).
-    --
-    -- A thread that yielded without a delay keeps a `wake` in the past, as do
-    -- threads skipped once `run_threads` ran out of time, so busy threads
-    -- still run every frame.
+    --  * this pass drew: `core.step` clears the redraw request before drawing,
+    --    and an animation (e.g. `View:move_towards`) only asks for its next
+    --    frame in the next update.
+    --  * a thread requested a redraw (e.g. the highlighter finished a batch).
     if not did_redraw and not redraw_requested then
       local deadline = next_wakeup
       for _, thread in pairs(core.threads) do

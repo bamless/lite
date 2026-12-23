@@ -101,6 +101,7 @@ add_executable(lite
   src/net.c
   src/rencache.c
   src/renderer.c
+  src/watcher.c
   src/api/api.c
   src/api/markdown.c
   src/api/net.c
@@ -108,6 +109,7 @@ add_executable(lite
   src/api/renderer_font.c
   src/api/renderer_image.c
   src/api/system.c
+  src/api/watcher.c
   src/lib/md4c/md4c.c
   src/lib/stb/stb_image.c
   src/lib/stb/stb_truetype.c)
@@ -140,8 +142,6 @@ target_link_libraries(lite PRIVATE luajit SDL2::SDL2 CURL::libcurl m ${CMAKE_DL_
 
 # Running from the build dir uses the portable layout, with live Lua sources.
 file(CREATE_LINK ${CMAKE_SOURCE_DIR}/data ${CMAKE_BINARY_DIR}/data SYMBOLIC)
-file(CREATE_LINK ${CMAKE_BINARY_DIR}/compile_commands.json
-  ${CMAKE_SOURCE_DIR}/compile_commands.json SYMBOLIC)
 
 # Install
 

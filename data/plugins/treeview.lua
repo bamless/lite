@@ -8,15 +8,6 @@ local View = require "core.view"
 
 config.treeview_size = 200
 
-local function get_depth(filename)
-  local n = 0
-  for _ in filename:gmatch("[\\/]") do
-    n = n + 1
-  end
-  return n
-end
-
-
 local TreeView = View:extend()
 
 function TreeView:new()
@@ -25,7 +16,18 @@ function TreeView:new()
   self.visible = true
   self.init_size = true
   self.resizable = true
-  self.cache = {}
+  self.rows_by_filename = {}
+  self:set_project(core.project)
+end
+
+
+function TreeView:set_project(project)
+  self.project = project
+  self.expanded = {}  -- by filename, so that it outlives the directory
+  self.acquired = {}
+  self.rows = nil
+  self.hovered_item = nil
+  self.scroll.to.y = 0
 end
 
 
@@ -40,25 +42,10 @@ end
 
 
 function TreeView:on_scale_change()
-  for _, item in pairs(self.cache) do
+  for _, item in pairs(self.rows_by_filename) do
     item.width = nil
   end
-  self.metrics = nil
-end
-
-
-function TreeView:get_cached(item)
-  local t = self.cache[item.filename]
-  if not t then
-    t = {}
-    t.filename = item.filename
-    t.abs_filename = system.absolute_path(item.filename)
-    t.name = t.filename:match("[^\\/]+$")
-    t.depth = get_depth(t.filename)
-    t.type = item.type
-    self.cache[t.filename] = t
-  end
-  return t
+  self.rows = nil
 end
 
 
@@ -72,15 +59,9 @@ function TreeView:get_item_height()
 end
 
 
-function TreeView:check_cache()
-  -- invalidate cache's skip values if project_files has changed
-  if core.project_files ~= self.last_project_files then
-    for _, v in pairs(self.cache) do
-      v.skip = nil
-    end
-    self.last_project_files = core.project_files
-    self.metrics = nil
-  end
+function TreeView:get_abs_filename(item)
+  item.abs_filename = item.abs_filename or system.absolute_path(item.filename)
+  return item.abs_filename
 end
 
 
@@ -95,74 +76,84 @@ function TreeView:get_item_width(item)
 end
 
 
-function TreeView:get_metrics()
-  if not self.metrics then
-    local count, width = 0, 0
-    for item in self:each_item() do
-      count = count + 1
-      width = math.max(width, self:get_item_width(item))
+function TreeView:rebuild_rows()
+  local project = self.project
+  local rows, by_filename, visited = {}, {}, {}
+  local width = 0
+
+  local function add_row(filename, type, depth)
+    local item = self.rows_by_filename[filename]
+    if not item or item.type ~= type then
+      item = { filename = filename, name = common.basename(filename), type = type, depth = depth }
     end
-    self.metrics = { count = count, width = width }
+    item.expanded = type == "dir" and self.expanded[filename]
+    by_filename[filename] = item
+    table.insert(rows, item)
+    width = math.max(width, self:get_item_width(item))
   end
-  return self.metrics
+
+  local function visit(dir, depth)
+    visited[dir] = true
+    if not self.acquired[dir] then project:acquire(dir) end
+    for _, child in ipairs(dir.dirs or {}) do
+      add_row(child.filename, "dir", depth)
+      if self.expanded[child.filename] then visit(child, depth + 1) end
+    end
+    for _, filename in ipairs(dir.files or {}) do
+      add_row(filename, "file", depth)
+    end
+  end
+
+  visit(project.root, 0)
+
+  for dir in pairs(self.acquired) do
+    if not visited[dir] then project:release(dir) end
+  end
+  self.acquired = visited
+
+  self.rows, self.rows_by_filename, self.rows_width = rows, by_filename, width
+  self.rows_version = project.version
+  if self.hovered_item then
+    self.hovered_item = by_filename[self.hovered_item.filename]
+  end
+end
+
+
+function TreeView:get_rows()
+  if self.project ~= core.project then self:set_project(core.project) end
+  if not self.rows or self.rows_version ~= self.project.version then
+    self:rebuild_rows()
+  end
+  return self.rows
 end
 
 
 function TreeView:get_scrollable_size()
-  return self:get_metrics().count * self:get_item_height() + style.padding.y * 2
+  return #self:get_rows() * self:get_item_height() + style.padding.y * 2
 end
 
 
 function TreeView:get_h_scrollable_size()
-  return self:get_metrics().width
+  self:get_rows()
+  return self.rows_width
 end
 
 
-function TreeView:each_item()
-  return coroutine.wrap(function()
-    self:check_cache()
-    local ox, oy = self:get_content_offset()
-    local y = oy + style.padding.y
-    local w = self.size.x
-    local h = self:get_item_height()
-
-    local i = 1
-    while i <= #core.project_files do
-      local item = core.project_files[i]
-      local cached = self:get_cached(item)
-
-      coroutine.yield(cached, ox, y, w, h)
-      y = y + h
-      i = i + 1
-
-      if not cached.expanded then
-        if cached.skip then
-          i = cached.skip
-        else
-          local depth = cached.depth
-          while i <= #core.project_files do
-            local filename = core.project_files[i].filename
-            if get_depth(filename) <= depth then break end
-            i = i + 1
-          end
-          cached.skip = i
-        end
-      end
-    end
-  end)
+function TreeView:get_item_overlapping_point(px, py)
+  local pos, size = self.position, self.size
+  if px <= pos.x or py <= pos.y or px > pos.x + size.x or py > pos.y + size.y then
+    return nil
+  end
+  local _, oy = self:get_content_offset()
+  local i = math.ceil((py - oy - style.padding.y) / self:get_item_height())
+  return self:get_rows()[i]
 end
 
 
 function TreeView:on_mouse_moved(px, py, ...)
   TreeView.super.on_mouse_moved(self, px, py, ...)
-  self.hovered_item = nil
-  if self:pointer_on_scrollbar() then return end
-  for item, x,y,w,h in self:each_item() do
-    if px > x and py > y and px <= x + w and py <= y + h then
-      self.hovered_item = item
-      break
-    end
-  end
+  self.hovered_item = not self:pointer_on_scrollbar()
+    and self:get_item_overlapping_point(px, py) or nil
 end
 
 
@@ -174,8 +165,9 @@ function TreeView:on_mouse_pressed(button, x, y, clicks)
   if button ~= "left" or not self.hovered_item then
     return
   elseif self.hovered_item.type == "dir" then
-    self.hovered_item.expanded = not self.hovered_item.expanded
-    self.metrics = nil
+    local filename = self.hovered_item.filename
+    self.expanded[filename] = not self.expanded[filename] or nil
+    self.rows = nil
   else
     core.try(function()
       core.root_view:open_doc(core.open_doc(self.hovered_item.filename))
@@ -187,11 +179,6 @@ end
 -- -----------------------------------------------------------------------------
 -- Filesystem helpers
 -- -----------------------------------------------------------------------------
-
-
-local function parent_dir(path)
-  return path:match("^(.+)[\\/][^\\/]+$") or "."
-end
 
 
 local function each_ancestor(path)
@@ -216,7 +203,7 @@ local function mkdir_parent(path)
     if info.type == "dir" then return true end
     return nil, string.format("\"%s\" exists and is not a directory", path)
   end
-  local ok, err = mkdir_parent(parent_dir(path))
+  local ok, err = mkdir_parent(common.dirname(path))
   if not ok then return nil, err end
   ok, err = system.mkdir(path)
   if not ok then return nil, string.format("%s: %s", path, err) end
@@ -281,9 +268,9 @@ end
 
 function TreeView:expand_to(path)
   for dir in each_ancestor(path) do
-    self:get_cached({ filename = dir, type = "dir" }).expanded = true
+    self.expanded[dir] = true
   end
-  self.metrics = nil
+  self.rows = nil
 end
 
 
@@ -297,19 +284,19 @@ local function prompt_new_entry(label, dir, create)
       return
     end
     create(path)
-    core.rescan_project()
+    core.project:invalidate(common.dirname(path))
   end, common.path_suggest)
 end
 
 
 function TreeView:new_file(dir)
   prompt_new_entry("New File", dir, function(path)
-    local ok, err = mkdir_parent(parent_dir(path))
+    local ok, err = mkdir_parent(common.dirname(path))
     if not ok then core.error("Could not create \"%s\": %s", path, err) return end
     local doc = core.open_doc()
     core.root_view:open_doc(doc)
     doc:save(path)
-    self:expand_to(parent_dir(path))
+    self:expand_to(common.dirname(path))
     core.log("Created \"%s\"", path)
   end)
 end
@@ -319,7 +306,7 @@ function TreeView:new_folder(dir)
   prompt_new_entry("New Folder", dir, function(path)
     local ok, err = mkdir_parent(path)
     if not ok then core.error("Could not create \"%s\": %s", path, err) return end
-    self:expand_to(parent_dir(path))
+    self:expand_to(common.dirname(path))
     core.log("Created folder \"%s\"", path)
   end)
 end
@@ -338,7 +325,7 @@ function TreeView:rename(item)
 
     local docs = docs_under(old)
 
-    local ok, err = mkdir_parent(parent_dir(new))
+    local ok, err = mkdir_parent(common.dirname(new))
     if ok then ok, err = os.rename(old, new) end
     if not ok then
       core.error("Could not rename \"%s\": %s", old, err)
@@ -352,18 +339,19 @@ function TreeView:rename(item)
 
     -- carry over openness under the filetree being renamed
     local expanded = {}
-    for filename, cached in pairs(self.cache) do
-      if cached.expanded
-      and (filename == old or filename:sub(1, #old + 1) == old .. PATHSEP) then
-        table.insert(expanded, new .. filename:sub(#old + 1))
+    for filename in pairs(self.expanded) do
+      if filename == old or filename:sub(1, #old + 1) == old .. PATHSEP then
+        table.insert(expanded, filename)
       end
     end
     for _, filename in ipairs(expanded) do
-      self:expand_to(filename)
+      self.expanded[filename] = nil
+      self:expand_to(new .. filename:sub(#old + 1))
     end
-    self:expand_to(parent_dir(new))
+    self:expand_to(common.dirname(new))
 
-    core.rescan_project()
+    core.project:invalidate(common.dirname(old))
+    core.project:invalidate(common.dirname(new))
     core.log("Renamed \"%s\" to \"%s\"", old, new)
   end, common.path_suggest)
 end
@@ -400,7 +388,7 @@ function TreeView:delete(item)
   end
 
   local ok, err = remove_recursive(path)
-  core.rescan_project()
+  core.project:invalidate(common.dirname(path))
   if not ok then
     core.error("Could not delete \"%s\": %s", path, err)
     return
@@ -422,7 +410,7 @@ local function open_item(path)
     system.exec("open -R " .. shell_quote(abs))
   else
     local info = system.get_file_info(abs)
-    local dir = info and info.type == "dir" and abs or parent_dir(abs)
+    local dir = info and info.type == "dir" and abs or common.dirname(abs)
     system.exec("xdg-open " .. shell_quote(dir))
   end
 end
@@ -433,15 +421,6 @@ end
 -- -----------------------------------------------------------------------------
 
 
-function TreeView:get_item_overlapping_point(px, py)
-  for item, x, y, w, h in self:each_item() do
-    if px > x and py > y and px <= x + w and py <= y + h then
-      return item
-    end
-  end
-end
-
-
 function TreeView:get_context_menu(x, y)
   if self:pointer_on_scrollbar() then return nil end
   local item = self:get_item_overlapping_point(x, y)
@@ -449,19 +428,20 @@ function TreeView:get_context_menu(x, y)
   -- a click below the last entry is about the project root
   local dir = not item and "."
     or item.type == "dir" and item.filename
-    or parent_dir(item.filename)
+    or common.dirname(item.filename)
 
   local items = {
     { text = "New File",   fn = function() self:new_file(dir) end },
     { text = "New Folder", fn = function() self:new_folder(dir) end },
   }
+
   if item then
     table.insert(items, { divider = true })
     table.insert(items, { text = "Rename", fn = function() self:rename(item) end })
     table.insert(items, { text = "Delete", fn = function() self:delete(item) end })
     table.insert(items, { divider = true })
     table.insert(items, { text = "Copy Path",
-      fn = function() system.set_clipboard(item.abs_filename) end })
+      fn = function() system.set_clipboard(self:get_abs_filename(item)) end })
     table.insert(items, { text = "Copy Relative Path",
       fn = function() system.set_clipboard(item.filename) end })
   end
@@ -502,11 +482,20 @@ function TreeView:draw()
   local doc = core.active_view.doc
   local active_filename = doc and system.absolute_path(doc.filename or "")
 
-  for item, x,y,w,h in self:each_item() do
+  local rows = self:get_rows()
+  local ox, oy = self:get_content_offset()
+  local w, h = self.size.x, self:get_item_height()
+  local top = oy + style.padding.y
+  local first = math.max(1, math.floor((self.position.y - top) / h) + 1)
+  local last = math.min(#rows, math.ceil((self.position.y + self.size.y - top) / h))
+
+  for i = first, last do
+    local item = rows[i]
+    local x, y = ox, top + (i - 1) * h
     local color = style.text
 
     -- highlight active_view doc
-    if item.abs_filename == active_filename then
+    if active_filename and self:get_abs_filename(item) == active_filename then
       color = style.accent
     end
 
@@ -544,17 +533,6 @@ end
 local view = TreeView()
 local node = core.root_view:get_active_node()
 node:split("left", view, true)
-
-local change_project_dir = core.change_project_dir
-function core.change_project_dir(...)
-  local ok = change_project_dir(...)
-  if ok then
-    view.cache = {}
-    view.hovered_item = nil
-    view.scroll.to.y = 0
-  end
-  return ok
-end
 
 -- register commands and keymap
 command.add(nil, {

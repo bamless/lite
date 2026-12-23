@@ -14,6 +14,7 @@
 #include "renderer.h"
 #include "rencache.h"
 #include "net.h"
+#include "watcher.h"
 
 #ifdef _WIN32
   #include <windows.h>
@@ -69,6 +70,11 @@ top:
     lua_pushstring(L, "net");
     lua_pushinteger(L, e.user.code);
     return 2;
+  }
+
+  if (e.type == watcher_event_type) {
+    lua_pushstring(L, "fschange");
+    return 1;
   }
 
   switch (e.type) {
@@ -364,8 +370,17 @@ static int f_get_file_info(lua_State *L) {
     lua_setfield(L, -2, "symlink");
   }
 
-  lua_pushnumber(L, s.st_mtime);
+  double modified = s.st_mtime;
+#if __APPLE__
+  modified += s.st_mtimespec.tv_nsec / 1e9;
+#elif !defined(_WIN32)
+  modified += s.st_mtim.tv_nsec / 1e9;
+#endif
+  lua_pushnumber(L, modified);
   lua_setfield(L, -2, "modified");
+
+  lua_pushnumber(L, s.st_ino);  /* always 0 on Windows */
+  lua_setfield(L, -2, "inode");
 
   lua_pushnumber(L, s.st_size);
   lua_setfield(L, -2, "size");

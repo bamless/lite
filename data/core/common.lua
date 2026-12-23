@@ -117,6 +117,20 @@ function common.home_encode(path)
 end
 
 
+function common.basename(path)
+  return path:match("[^/\\]+$") or path
+end
+
+
+function common.dirname(path)
+  local dir, sep = path:match("^(.*)([/\\])[^/\\]+$")
+  if not dir then return "." end
+  -- the root's separator is part of its name
+  if dir == "" or dir:find("^%a:$") then return dir .. sep end
+  return dir
+end
+
+
 function common.path_suggest(text)
   -- suggest from the expanded path, but keep `~` in what the user sees
   local typed = text

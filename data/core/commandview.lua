@@ -17,7 +17,7 @@ end
 local CommandView = DocView:extend()
 local SuggestionsOverlay = Object:extend()
 
-local max_suggestions = 10
+CommandView.max_suggestions = 10
 
 local noop = function() end
 
@@ -25,6 +25,7 @@ local default_state = {
   submit = noop,
   suggest = noop,
   cancel = noop,
+  should_refresh = noop,
 }
 
 
@@ -107,7 +108,7 @@ function CommandView:submit()
 end
 
 
-function CommandView:enter(text, submit, suggest, cancel)
+function CommandView:enter(text, submit, suggest, cancel, should_refresh)
   if self.state ~= default_state then
     return
   end
@@ -115,6 +116,7 @@ function CommandView:enter(text, submit, suggest, cancel)
     submit = submit or noop,
     suggest = suggest or noop,
     cancel = cancel or noop,
+    should_refresh = should_refresh or noop,
   }
   core.set_active_view(self)
   self:update_suggestions()
@@ -145,11 +147,11 @@ function CommandView:get_suggestion_line_height()
 end
 
 
-function CommandView:update_suggestions()
-  local t = self.state.suggest(self:get_text()) or {}
+local function get_suggestions(self, text)
+  local t = self.state.suggest(text) or {}
   local res = {}
   for i, item in ipairs(t) do
-    if i == max_suggestions then
+    if i == self.max_suggestions then
       break
     end
     if type(item) == "string" then
@@ -157,8 +159,36 @@ function CommandView:update_suggestions()
     end
     res[i] = item
   end
-  self.suggestions = res
+  return res
+end
+
+
+function CommandView:update_suggestions()
+  self.typed_text = self:get_text()
+  self.suggestions = get_suggestions(self, self.typed_text)
   self.suggestion_idx = 1
+end
+
+
+function CommandView:refresh_suggestions()
+  local selected = self.suggestions[self.suggestion_idx]
+  local was_picked = selected
+    and (self.suggestion_idx > 1 or self:get_text() ~= self.typed_text)
+
+  -- picking a suggestion replaces the text, so match what was typed
+  self.suggestions = get_suggestions(self, self.typed_text)
+  self.suggestion_idx = 1
+  if not was_picked then return end
+
+  for i, item in ipairs(self.suggestions) do
+    if item.text == selected.text then
+      self.suggestion_idx = i
+      return
+    end
+  end
+  -- better matches pushed it out, but it's still what gets submitted
+  self.suggestion_idx = math.max(#self.suggestions, 1)
+  self.suggestions[self.suggestion_idx] = selected
 end
 
 
@@ -173,6 +203,9 @@ function CommandView:update()
   if self.last_change_id ~= self.doc:get_change_id() then
     self:update_suggestions()
     self.last_change_id = self.doc:get_change_id()
+  elseif self.state.should_refresh() then
+    self:refresh_suggestions()
+    core.request_redraw()
   end
 
   -- update gutter width.

@@ -117,12 +117,18 @@ function StatusView:get_items()
     }
   end
 
-  return {}, {
+  local items = {
     style.icon_font, "g",
     style.font, style.dim, self.separator2,
-    #core.docs, style.text, " / ",
-    #core.project_files, " files"
+    #core.docs, style.text, " open"
   }
+  -- the number of files isn't known until something asks for all of them
+  if core.project.index_requested then
+    table.insert(items, " / ")
+    table.insert(items, core.project.file_count)
+    table.insert(items, " files")
+  end
+  return {}, items
 end
 
 

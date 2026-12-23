@@ -2,10 +2,20 @@ local core = require "core"
 local common = require "core.common"
 local command = require "core.command"
 local keymap = require "core.keymap"
+local FileMatcher = require "core.filematcher"
 local LogView = require "core.logview"
 
 
 local fullscreen = false
+local active_matcher
+
+
+core.add_thread(function()
+  while true do
+    local done = not active_matcher or active_matcher:run(core.slice_length())
+    coroutine.yield(done and math.huge or nil)
+  end
+end, "find_file")
 
 
 local function dir_suggest(text)
@@ -72,18 +82,38 @@ command.add(nil, {
   end,
 
   ["core:find-file"] = function()
+    core.project:index()
+    local matcher = FileMatcher(core.project, core.command_view.max_suggestions)
+    local shown_version
+
     core.command_view:enter("Open File From Project", function(text, item)
+      active_matcher = nil
       text = item and item.text or text
       core.root_view:open_doc(core.open_doc(text))
     end, function(text)
-      local files = {}
-      for _, item in pairs(core.project_files) do
-        if item.type == "file" then
-          table.insert(files, item.filename)
+      active_matcher = matcher
+      if matcher.text ~= text or not shown_version then
+        matcher:set_text(text)
+        if not matcher:run(0.005) then core.wake_thread("find_file") end
+      end
+      shown_version = matcher.version
+      return matcher.results
+    end, function()
+      active_matcher = nil
+    end, function()
+      if matcher:is_outdated() then
+        if system.get_time() >= matcher.next_pass then
+          core.wake_thread("find_file")
+        else
+          core.request_wakeup(matcher.next_pass)
         end
       end
-      return common.fuzzy_match(files, text)
+      return matcher.version ~= shown_version
     end)
+  end,
+
+  ["core:rescan-project"] = function()
+    core.project:rescan()
   end,
 
   ["core:new-doc"] = function()

@@ -1,6 +1,7 @@
 local config = {}
 
-config.project_scan_rate = 5
+config.watch_batch_interval = 0.05
+config.watch_poll_interval = 5
 config.fps = system.get_refresh_rate() or 60
 config.blink_timeout = 10
 config.max_log_items = 80

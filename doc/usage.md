@@ -33,6 +33,16 @@ opened using the **`ctrl+alt+p`** shortcut by default. `ctrl+p` and `ctrl+n`
 move between lines, command palette suggestions and search results, following
 emacs.
 
+Folders are read when they're needed: when you expand them in the project tree,
+or all of them the first time you find a file or search the project. Results
+show up while that is still going on. After that lite is notified of changes, so
+the project stays up to date by itself. If it ever doesn't, or after changing
+`config.ignore_files`, run `core:rescan-project`.
+
+Open files are reloaded when they change on disk, unless they have unsaved
+edits. In that case lite shows a warning and keeps your edits, and saving
+overwrites the version on disk.
+
 Commands can be run using keyboard shortcuts, or by using the `core:find-command`
 command bound to **`ctrl+shift+p`** by default. For example, pressing
 `ctrl+shift+p` and typing `newdoc` then pressing `return` would open a new
@@ -159,6 +169,52 @@ only on a given project) the plugin can be placed somewhere other than the
 then be loaded manually as needed by using the `require` function.
 
 Plugins can be downloaded from the [plugins repository](https://github.com/rxi/lite-plugins).
+
+### Project Files
+
+`core.project` holds the files of the current project. It's replaced when the
+project changes, so don't keep a reference to it. Filenames are relative to the
+project.
+
+To go through all files, use `each_file` from a thread. It waits for folders
+that haven't been read yet:
+```lua
+core.add_thread(function()
+  for filename in core.project:each_file() do
+    if filename:find("%.md$") then core.log("Found %s", filename) end
+  end
+end)
+```
+
+* **`project:index()`**: Starts reading the whole project. `project.indexing` is
+  true until it's done.
+* **`project:each_loaded_dir()`**: Iterates over the folders read so far, without
+  waiting. `dir.files` has the filenames of each.
+* **`project.version`**: Changes whenever files or folders are added or removed.
+  Compare it in `View:update()` to know when to refresh.
+* **`project:invalidate(filename)`**: Call it after adding or removing files, to
+  show the change right away.
+* **`project:acquire(dir)`** and **`project:release(dir)`**: Keep a single folder
+  read and up to date. Start from `project.root`, and see `core/project.lua` for
+  what a folder looks like.
+
+### Watching Folders
+
+`core.dirwatch` calls a function when something directly inside a folder
+changes, whether it's part of the project or not:
+```lua
+local dirwatch = require "core.dirwatch"
+
+local watch = dirwatch.watch(USERDIR .. "/snippets", function(changes)
+  if not changes or changes["lua.json"] then reload_snippets() end
+end, { files = true })
+
+watch:close()
+```
+
+`changes` maps names to `"create"`, `"delete"` or `"modify"`. It's `nil` when
+lite can't tell what changed, so always handle that case. Without
+`files = true`, changes to the contents of files aren't reported.
 
 ### Context Menus
 

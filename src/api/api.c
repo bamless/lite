@@ -5,6 +5,7 @@ int luaopen_system(lua_State *L);
 int luaopen_renderer(lua_State *L);
 int luaopen_markdown(lua_State *L);
 int luaopen_net(lua_State *L);
+int luaopen_watcher(lua_State *L);
 
 
 #if LUA_VERSION_NUM < 502
@@ -35,6 +36,7 @@ static const luaL_Reg libs[] = {
   { "renderer",  luaopen_renderer   },
   { "markdown",  luaopen_markdown   },
   { "net",       luaopen_net        },
+  { "watcher",   luaopen_watcher    },
   { NULL, NULL }
 };
 

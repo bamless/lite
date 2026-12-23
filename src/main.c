@@ -7,6 +7,7 @@
 #include "renderer.h"
 #include "rencache.h"
 #include "net.h"
+#include "watcher.h"
 
 #if defined(__linux__) || defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || \
     defined(__NetBSD__)
@@ -134,6 +135,10 @@ int main(int argc, char **argv) {
 
   if(!net_init()) return 1;
 
+  /* without it, directories are polled instead */
+  watcher_init();
+  atexit(watcher_shutdown);
+
   lua_State *L = luaL_newstate();
   luaL_openlibs(L);
   api_load_libs(L);
@@ -201,6 +206,7 @@ int main(int argc, char **argv) {
   lua_close(L);
   rencache_shutdown();
   net_quit();
+  watcher_shutdown();
   SDL_DestroyWindow(window);
 
   return EXIT_SUCCESS;
